@@ -139,9 +139,99 @@ where
         }
     }
 
-    fn serialize_compact(&mut self, _ty: u32, v: u128) -> Result<()> {
-        crate::compact_encode(v, &mut self.out);
+    /// Writes an integer as the type says: at its width, or compact. A
+    /// serializer hands integers over at the width of the Rust type they
+    /// came in (a JSON number is always 64 bits), which is only what goes
+    /// out when no integer type is known; then `given` bytes are written.
+    fn put_integer(&mut self, value: Integer, given: usize) -> Result<()> {
+        self.maybe_some()?;
+        // A newtype is written as what it wraps, also behind an `Option`.
+        let ty = match (self.registry, self.ty_id) {
+            (Some(registry), Some(id)) => registry.resolve(unwrap_newtype(registry, id)),
+            _ => self.ty(),
+        };
+        let (bytes, signed) = match ty {
+            Some(TypeDef::U8) => (1, false),
+            Some(TypeDef::U16) => (2, false),
+            Some(TypeDef::U32) => (4, false),
+            Some(TypeDef::U64) => (8, false),
+            Some(TypeDef::U128) => (16, false),
+            Some(TypeDef::I8) => (1, true),
+            Some(TypeDef::I16) => (2, true),
+            Some(TypeDef::I32) => (4, true),
+            Some(TypeDef::I64) => (8, true),
+            Some(TypeDef::I128) => (16, true),
+            Some(TypeDef::Compact(inner)) => {
+                let inner = self
+                    .registry
+                    .and_then(|registry| registry.resolve(unwrap_newtype(registry, inner)));
+                let bytes = match inner {
+                    Some(TypeDef::U8) => 1,
+                    Some(TypeDef::U16) => 2,
+                    Some(TypeDef::U32) => 4,
+                    Some(TypeDef::U64) => 8,
+                    _ => 16,
+                };
+                crate::compact_encode(value.unsigned(bytes)?, &mut self.out);
+                return Ok(());
+            }
+            _ => {
+                match value {
+                    Integer::Unsigned(v) => self.out.put_slice(&v.to_le_bytes()[..given]),
+                    Integer::Signed(v) => self.out.put_slice(&v.to_le_bytes()[..given]),
+                }
+                return Ok(());
+            }
+        };
+        if signed {
+            self.out
+                .put_slice(&value.signed(bytes)?.to_le_bytes()[..bytes]);
+        } else {
+            self.out
+                .put_slice(&value.unsigned(bytes)?.to_le_bytes()[..bytes]);
+        }
         Ok(())
+    }
+}
+
+/// An integer as a serializer received it.
+#[derive(Clone, Copy, Debug)]
+enum Integer {
+    Unsigned(u128),
+    Signed(i128),
+}
+
+impl Integer {
+    /// The value as an unsigned integer of `bytes` bytes, if it is one.
+    fn unsigned(self, bytes: usize) -> Result<u128> {
+        let value = match self {
+            Self::Unsigned(v) => Some(v),
+            Self::Signed(v) => u128::try_from(v).ok(),
+        };
+        let max = u128::MAX >> (128 - 8 * bytes);
+        value
+            .filter(|v| *v <= max)
+            .ok_or_else(|| self.does_not_fit('u', bytes))
+    }
+
+    /// The value as a signed integer of `bytes` bytes, if it is one.
+    fn signed(self, bytes: usize) -> Result<i128> {
+        let value = match self {
+            Self::Unsigned(v) => i128::try_from(v).ok(),
+            Self::Signed(v) => Some(v),
+        };
+        let max = i128::MAX >> (128 - 8 * bytes);
+        value
+            .filter(|v| (-max - 1..=max).contains(v))
+            .ok_or_else(|| self.does_not_fit('i', bytes))
+    }
+
+    fn does_not_fit(self, sign: char, bytes: usize) -> Error {
+        let bits = 8 * bytes;
+        Error::BadInput(match self {
+            Self::Unsigned(v) => format!("{v} does not fit {sign}{bits}"),
+            Self::Signed(v) => format!("{v} does not fit {sign}{bits}"),
+        })
     }
 }
 
@@ -167,85 +257,43 @@ where
     }
 
     fn serialize_i8(self, v: i8) -> Result<Self::Ok> {
-        self.maybe_some()?;
-        self.out.put_i8(v);
-        Ok(())
+        self.put_integer(Integer::Signed(v.into()), 1)
     }
 
     fn serialize_i16(self, v: i16) -> Result<Self::Ok> {
-        self.maybe_some()?;
-        self.out.put_i16_le(v);
-        Ok(())
+        self.put_integer(Integer::Signed(v.into()), 2)
     }
 
     fn serialize_i32(self, v: i32) -> Result<Self::Ok> {
-        self.maybe_some()?;
-        self.out.put_i32_le(v);
-        Ok(())
+        self.put_integer(Integer::Signed(v.into()), 4)
     }
 
     fn serialize_i64(self, v: i64) -> Result<Self::Ok> {
-        match self.ty() {
-            Some(TypeDef::I8) => self.serialize_i8(v as i8)?,
-            Some(TypeDef::I16) => self.serialize_i16(v as i16)?,
-            Some(TypeDef::I32) => self.serialize_i32(v as i32)?,
-            _ => {
-                self.maybe_some()?;
-                self.out.put_i64_le(v)
-            }
-        }
-        Ok(())
+        self.put_integer(Integer::Signed(v.into()), 8)
+    }
+
+    fn serialize_i128(self, v: i128) -> Result<Self::Ok> {
+        self.put_integer(Integer::Signed(v), 16)
     }
 
     fn serialize_u8(self, v: u8) -> Result<Self::Ok> {
-        self.maybe_some()?;
-        self.out.put_u8(v);
-        Ok(())
+        self.put_integer(Integer::Unsigned(v.into()), 1)
     }
 
     fn serialize_u16(self, v: u16) -> Result<Self::Ok> {
-        self.maybe_some()?;
-        self.out.put_u16_le(v);
-        Ok(())
+        self.put_integer(Integer::Unsigned(v.into()), 2)
     }
 
     fn serialize_u32(self, v: u32) -> Result<Self::Ok> {
-        self.maybe_some()?;
-        self.out.put_u32_le(v);
-        Ok(())
+        self.put_integer(Integer::Unsigned(v.into()), 4)
     }
 
     fn serialize_u64(self, v: u64) -> Result<Self::Ok> {
-        self.maybe_some()?;
-        // all numbers in serde_json are the same
-        match self.ty() {
-            Some(TypeDef::I8) => self.serialize_i8(v as i8)?,
-            Some(TypeDef::I16) => self.serialize_i16(v as i16)?,
-            Some(TypeDef::I32) => self.serialize_i32(v as i32)?,
-            Some(TypeDef::U8) => self.serialize_u8(v as u8)?,
-            Some(TypeDef::U16) => self.serialize_u16(v as u16)?,
-            Some(TypeDef::U32) => self.serialize_u32(v as u32)?,
-            Some(TypeDef::Compact(ty)) => self.serialize_compact(ty, v as u128)?,
-            _ => self.out.put_u64_le(v),
-        }
-        Ok(())
+        self.put_integer(Integer::Unsigned(v.into()), 8)
     }
 
     fn serialize_u128(self, v: u128) -> Result<Self::Ok> {
-        self.maybe_some()?;
-        match self.ty() {
-            Some(TypeDef::I8) => self.serialize_i8(v as i8)?,
-            Some(TypeDef::I16) => self.serialize_i16(v as i16)?,
-            Some(TypeDef::I32) => self.serialize_i32(v as i32)?,
-            Some(TypeDef::I64) => self.serialize_i64(v as i64)?,
-            Some(TypeDef::U8) => self.serialize_u8(v as u8)?,
-            Some(TypeDef::U16) => self.serialize_u16(v as u16)?,
-            Some(TypeDef::U32) => self.serialize_u32(v as u32)?,
-            Some(TypeDef::U64) => self.serialize_u64(v as u64)?,
-            Some(TypeDef::Compact(ty)) => self.serialize_compact(ty, v)?,
-            _ => self.out.put_u128_le(v),
-        }
-        Ok(())
+        self.put_integer(Integer::Unsigned(v), 16)
     }
 
     fn serialize_f32(self, _v: f32) -> Result<Self::Ok> {
