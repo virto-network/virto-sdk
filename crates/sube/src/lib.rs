@@ -59,9 +59,9 @@ pub use builder::{EdgeResources, EdgeSube, connect_edge, connect_edge_with_meta}
 pub use builder::{Sube, SubeBuilder};
 pub use extrinsic::{
     AssembledExtrinsic, AuthorizationSummary, ChainProperties, DispatchOutcome, EncodeCall,
-    EncodedExtension, EncodedExtrinsic, Mortality, PreparedCall, Text, TransactionEvent,
-    TransactionOptions, TransactionReceipt, TransactionReport, TransactionValidity,
-    TransactionWeight, WaitFor,
+    EncodedExtension, EncodedExtrinsic, InvalidTransaction, Mortality, PreparedCall, Text,
+    TransactionEvent, TransactionOptions, TransactionReceipt, TransactionReport,
+    TransactionValidity, TransactionWeight, UnknownTransaction, ValidityError, WaitFor,
 };
 pub use meta::Metadata;
 #[cfg(any(
@@ -465,8 +465,21 @@ pub enum Error {
     SubscriptionClosed,
     OperationFailed(String),
     ConnectionTimeout,
-    RuntimeUpgrade { built_spec: u32, current_spec: u32 },
+    RuntimeUpgrade {
+        built_spec: u32,
+        current_spec: u32,
+    },
     GenesisMismatch,
+    /// The chain refused the transaction before including it in a block.
+    TransactionInvalid {
+        /// The node's words, which differ between nodes: for a person to
+        /// read, not to match on.
+        reason: String,
+        /// Why the runtime refuses it at the finalized block. `None` when
+        /// the runtime could not be asked or does not refuse it there, as
+        /// when another transaction replaced this one.
+        validity: Option<ValidityError>,
+    },
 }
 
 impl fmt::Display for Error {
@@ -501,6 +514,14 @@ impl fmt::Display for Error {
             Self::GenesisMismatch => {
                 write!(f, "transaction was built for a different chain genesis")
             }
+            Self::TransactionInvalid {
+                reason,
+                validity: Some(validity),
+            } => write!(f, "transaction invalid: {validity} ({reason})"),
+            Self::TransactionInvalid {
+                reason,
+                validity: None,
+            } => write!(f, "transaction invalid: {reason}"),
         }
     }
 }

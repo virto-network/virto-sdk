@@ -1137,6 +1137,30 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
         decode_storage_items(&keys, &items)
     }
 
+    /// Why the runtime refuses `ext` at the finalized block, if it does and
+    /// can be asked.
+    async fn validity_error(&mut self, ext: &[u8]) -> Option<crate::ValidityError> {
+        let at = self.prepare_operation().await.ok()?;
+        // TaggedTransactionQueue::validate_transaction(
+        //   TransactionSource::External, Extrinsic, block_hash
+        // ).
+        let mut input = vec![2u8];
+        input.extend_from_slice(ext);
+        input.extend(hex::decode(at.trim_start_matches("0x")).ok()?);
+        let output = self
+            .runtime_call_with_hash(
+                &at,
+                "TaggedTransactionQueue_validate_transaction",
+                &to_hex(&input),
+            )
+            .await
+            .ok()?;
+        match output.split_first() {
+            Some((1, error)) => crate::ValidityError::decode(error),
+            _ => None,
+        }
+    }
+
     async fn watch_transaction(
         &mut self,
         ext: &[u8],
@@ -1183,9 +1207,10 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
                         return Ok(receipt);
                     }
                     TxEvent::Invalid { error } => {
-                        return Err(crate::Error::OperationFailed(format!(
-                            "tx invalid: {error}"
-                        )));
+                        return Err(crate::Error::TransactionInvalid {
+                            reason: error.into(),
+                            validity: None,
+                        });
                     }
                     TxEvent::Dropped { error } => {
                         return Err(crate::Error::OperationFailed(format!(
@@ -1347,7 +1372,13 @@ impl<R: Rpc + RpcSubscription> crate::Backend for ChainHead<R> {
         wait_for: crate::WaitFor,
         metadata: &Metadata,
     ) -> crate::Result<crate::TransactionReceipt> {
-        let mut receipt = self.watch_transaction(ext, wait_for).await?;
+        let mut receipt = match self.watch_transaction(ext, wait_for).await {
+            Err(crate::Error::TransactionInvalid { reason, .. }) => {
+                let validity = self.validity_error(ext).await;
+                return Err(crate::Error::TransactionInvalid { reason, validity });
+            }
+            watched => watched?,
+        };
         let Some(block_hash) = receipt
             .finalized_block_hash
             .clone()

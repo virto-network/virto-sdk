@@ -62,6 +62,10 @@
 - `ChainContext` gained `checkpoint_number`, `checkpoint_hash`, `mortality`
   and `tip` fields.
 - `Error` gained `RuntimeUpgrade` and `GenesisMismatch` variants.
+- A transaction the chain refuses before including it fails with
+  `Error::TransactionInvalid`; it was `OperationFailed("tx invalid: …")`.
+  The variant has the node's words and, when the runtime refuses the
+  transaction at the finalized block, the `ValidityError` it answers.
 - `scales` `RawPallet` gained an `errors_ty` field; filtered metadata keeps
   pallet error types so dispatch errors can be decoded.
 - The minimum supported Rust version is now 1.91, because `smoldot-light` 4.0
@@ -80,6 +84,9 @@
   produces (`&str`, default `"Sr25519"`).
 - Optional `libwallet` adapter for ordinary wallet signers.
 - Non-mutating `sube query` and `sube tx` CLI commands.
+- `prepare_batch_all` and `Sube::prepare_batch_all` make one
+  `Utility.batch_all` call of several prepared calls.
+- `ValidityError` reads an encoded `TransactionValidityError`.
 
 ### Fixed
 
