@@ -5,6 +5,18 @@
 - scale-serialization is now GPL-3.0-or-later, like the rest of the Virto
   SDK. Releases up to 1.2.0 remain Apache-2.0.
 
+### Added
+
+- `Value::as_compact` reads the integer of a `Compact<_>`, `Value::as_bytes`
+  the bytes of a `Vec<u8>` or `[u8; N]` without their length, and
+  `Value::inner` the value a newtype struct wraps.
+
+### Fixed
+
+- A `Value` of a `Compact` type gave a serializer a truncated integer above
+  64 bits, and above 32 bits on 32-bit targets: it was read as a length. A
+  `Compact<u128>` balance came out wrong in text and JSON.
+
 ## 1.2.0
 
 Serializing with type information is stricter and fixes several encodings,

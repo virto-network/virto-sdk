@@ -629,6 +629,197 @@ fn test_compact_serialization_modes() {
 }
 
 #[test]
+fn a_compact_integer_is_read_at_every_width() {
+    use codec::Compact;
+
+    let (id, reg) = register(&Compact(0u128));
+    for value in [
+        0,
+        63,
+        64,
+        16_383,
+        16_384,
+        (1 << 30) - 1,
+        1 << 30,
+        u128::from(u32::MAX),
+        u128::from(u64::MAX),
+        18_446_744_073_709_551_615_007,
+        u128::MAX,
+    ] {
+        let data = Compact(value).encode();
+        let v = Value::new(&data, id, &reg);
+        assert_eq!(v.as_compact(), Some(value));
+        // What a serializer is handed: text and JSON are written from it.
+        assert_eq!(serialized_u128(&v), Some(value));
+    }
+
+    // Not a compact type, a truncated one, and one wider than 128 bits.
+    let (plain, plain_reg) = register(&7u32);
+    assert_eq!(
+        Value::new(&[7, 0, 0, 0], plain, &plain_reg).as_compact(),
+        None
+    );
+    assert_eq!(Value::new(&[0b11, 1, 2], id, &reg).as_compact(), None);
+    let mut too_wide = vec![(13 << 2) | 0b11];
+    too_wide.extend([1; 17]);
+    assert_eq!(Value::new(&too_wide, id, &reg).as_compact(), None);
+}
+
+/// The integer `value` gives a serializer, if it gives one.
+fn serialized_u128(value: &Value<'_>) -> Option<u128> {
+    use serde::ser::{Impossible, Serialize, Serializer};
+
+    struct Integer;
+    type No = Impossible<u128, core::fmt::Error>;
+    macro_rules! refuse {
+        ($($method:ident($($ty:ty),*))*) => {$(
+            fn $method(self $(, _: $ty)*) -> Result<u128, core::fmt::Error> {
+                Err(core::fmt::Error)
+            }
+        )*};
+    }
+    impl Serializer for Integer {
+        type Ok = u128;
+        type Error = core::fmt::Error;
+        type SerializeSeq = No;
+        type SerializeTuple = No;
+        type SerializeTupleStruct = No;
+        type SerializeTupleVariant = No;
+        type SerializeMap = No;
+        type SerializeStruct = No;
+        type SerializeStructVariant = No;
+
+        fn serialize_u128(self, v: u128) -> Result<u128, core::fmt::Error> {
+            Ok(v)
+        }
+        refuse! {
+            serialize_bool(bool) serialize_i8(i8) serialize_i16(i16) serialize_i32(i32)
+            serialize_i64(i64) serialize_u8(u8) serialize_u16(u16) serialize_u32(u32)
+            serialize_u64(u64) serialize_f32(f32) serialize_f64(f64) serialize_char(char)
+            serialize_str(&str) serialize_bytes(&[u8]) serialize_none() serialize_unit()
+            serialize_unit_struct(&'static str)
+            serialize_unit_variant(&'static str, u32, &'static str)
+        }
+        fn serialize_some<T: Serialize + ?Sized>(self, _: &T) -> Result<u128, core::fmt::Error> {
+            Err(core::fmt::Error)
+        }
+        fn serialize_newtype_struct<T: Serialize + ?Sized>(
+            self,
+            _: &'static str,
+            _: &T,
+        ) -> Result<u128, core::fmt::Error> {
+            Err(core::fmt::Error)
+        }
+        fn serialize_newtype_variant<T: Serialize + ?Sized>(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: &T,
+        ) -> Result<u128, core::fmt::Error> {
+            Err(core::fmt::Error)
+        }
+        fn serialize_seq(self, _: Option<usize>) -> Result<No, core::fmt::Error> {
+            Err(core::fmt::Error)
+        }
+        fn serialize_tuple(self, _: usize) -> Result<No, core::fmt::Error> {
+            Err(core::fmt::Error)
+        }
+        fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<No, core::fmt::Error> {
+            Err(core::fmt::Error)
+        }
+        fn serialize_tuple_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: usize,
+        ) -> Result<No, core::fmt::Error> {
+            Err(core::fmt::Error)
+        }
+        fn serialize_map(self, _: Option<usize>) -> Result<No, core::fmt::Error> {
+            Err(core::fmt::Error)
+        }
+        fn serialize_struct(self, _: &'static str, _: usize) -> Result<No, core::fmt::Error> {
+            Err(core::fmt::Error)
+        }
+        fn serialize_struct_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: usize,
+        ) -> Result<No, core::fmt::Error> {
+            Err(core::fmt::Error)
+        }
+    }
+    value.serialize(Integer).ok()
+}
+
+#[test]
+fn bytes_are_read_without_their_length() {
+    #[derive(Encode, TypeInfo)]
+    struct Returned {
+        flags: u32,
+        data: Vec<u8>,
+        hash: [u8; 4],
+        words: Vec<u16>,
+    }
+    let input = Returned {
+        flags: 1,
+        data: vec![9; 70],
+        hash: [1, 2, 3, 4],
+        words: vec![5, 6],
+    };
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data, id, &reg);
+
+    assert_eq!(v.field("data").unwrap().as_bytes(), Some(&[9u8; 70][..]));
+    assert_eq!(
+        v.field("hash").unwrap().as_bytes(),
+        Some(&[1u8, 2, 3, 4][..])
+    );
+    assert_eq!(v.field("words").unwrap().as_bytes(), None);
+    assert_eq!(v.field("flags").unwrap().as_bytes(), None);
+
+    let empty: Vec<u8> = Vec::new();
+    let (id, reg) = register(&empty);
+    assert_eq!(Value::new(&[0], id, &reg).as_bytes(), Some(&[][..]));
+    // A length the data does not have.
+    assert_eq!(Value::new(&[3 << 2, 1], id, &reg).as_bytes(), None);
+}
+
+#[test]
+fn a_newtype_gives_the_value_it_wraps() {
+    #[derive(Encode, TypeInfo)]
+    struct Id([u8; 4]);
+    #[derive(Encode, TypeInfo)]
+    struct Amount(u64);
+    #[derive(Encode, TypeInfo)]
+    struct Transfer {
+        to: Id,
+        amount: Amount,
+    }
+    let input = Transfer {
+        to: Id([1, 2, 3, 4]),
+        amount: Amount(7),
+    };
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data, id, &reg);
+
+    let to = v.field("to").unwrap();
+    assert_eq!(to.as_bytes(), None);
+    assert_eq!(to.inner().unwrap().as_bytes(), Some(&[1u8, 2, 3, 4][..]));
+    assert_eq!(
+        v.field("amount").unwrap().inner().unwrap().as_u64(),
+        Some(7)
+    );
+    assert!(v.inner().is_none());
+}
+
+#[test]
 fn test_option_none() -> Result<(), Error> {
     let input: Option<u32> = None;
     let data = input.encode();
