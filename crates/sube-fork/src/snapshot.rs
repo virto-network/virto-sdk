@@ -167,8 +167,19 @@ impl Snapshot {
         decode_v1(&mut input).ok_or_else(|| snapshot_err("truncated or corrupt snapshot"))
     }
 
+    /// Write the snapshot to `path`. It is written beside it first, as
+    /// `<name>.partial`, and renamed, so a crash leaves the file that was
+    /// there instead of half of the new one.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
-        Ok(std::fs::write(path, self.encode())?)
+        let path = path.as_ref();
+        let mut name = path
+            .file_name()
+            .ok_or_else(|| snapshot_err("the path names no file"))?
+            .to_os_string();
+        name.push(".partial");
+        let partial = path.with_file_name(name);
+        std::fs::write(&partial, self.encode())?;
+        Ok(std::fs::rename(&partial, path)?)
     }
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
@@ -472,6 +483,34 @@ mod tests {
                 .to_string()
                 .contains("child trie")
         );
+    }
+
+    #[test]
+    fn saving_replaces_the_file_through_one_beside_it() {
+        let dir = std::env::temp_dir().join(format!("sube-fork-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chain.snap");
+        let first = snapshot([(b"k".to_vec(), b"v".to_vec())].into(), BTreeMap::new());
+        let second = snapshot([(b"k".to_vec(), b"w".to_vec())].into(), BTreeMap::new());
+
+        first.save(&path).unwrap();
+        assert_eq!(Snapshot::load(&path).unwrap().state.main, first.state.main);
+        second.save(&path).unwrap();
+        assert_eq!(Snapshot::load(&path).unwrap().state.main, second.state.main);
+        // Only the snapshot is left, and a file that differs in its extension
+        // is written through another name.
+        second.save(dir.join("chain.bak")).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["chain.bak", "chain.snap"]);
+        // A file that could not be written leaves the one that was there.
+        assert!(first.save(dir.join("missing").join("chain.snap")).is_err());
+        assert!(first.save("/").is_err());
+        assert_eq!(Snapshot::load(&path).unwrap().state.main, second.state.main);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

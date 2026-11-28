@@ -16,7 +16,7 @@ use libwallet::{
     Substrate,
     vault::{Simple, Vault as _, utils::DerivedSigner},
 };
-use sube::fork::{Diff, Fork, ForkRpc, SharedFork, Snapshot};
+use sube::fork::{Fork, ForkRpc, SharedFork, Snapshot};
 use sube::libwallet::{LibwalletSigner, SignatureScheme};
 use sube::{
     Backend, ChainEvent, DispatchOutcome, Error, Response, Sube, Text, TransactionOptions, WaitFor,
@@ -62,25 +62,8 @@ fn account_key(id: &[u8]) -> Vec<u8> {
 }
 
 /// Give `id` an account holding `free`.
-fn fund(fork: &SharedFork, id: &[u8], free: u128) {
-    // AccountInfo { nonce, consumers, providers, sufficients: u32,
-    //               data: { free, reserved, frozen, flags: u128 } }
-    let (nonce, consumers, providers, sufficients) = (0u32, 0u32, 1u32, 0u32);
-    let new_logic_flags = 1u128 << 127;
-    let info = [
-        &nonce.to_le_bytes()[..],
-        &consumers.to_le_bytes(),
-        &providers.to_le_bytes(),
-        &sufficients.to_le_bytes(),
-        &free.to_le_bytes(),
-        &0u128.to_le_bytes(),
-        &0u128.to_le_bytes(),
-        &new_logic_flags.to_le_bytes(),
-    ]
-    .concat();
-    let mut diff = Diff::default();
-    diff.insert(account_key(id), info);
-    fork.borrow_mut().set_storage(diff).unwrap();
+fn fund(sube: &Sube, id: &[u8], free: u128) {
+    sube.dev().expect("a fork").endow(id, free).expect("endows");
 }
 
 fn free_balance(fork: &SharedFork, id: &[u8]) -> Option<u128> {
@@ -197,8 +180,8 @@ fn queries_and_submits() {
     smol::block_on(async {
         let fork = fork();
         let (signer, me) = signer().await;
-        fund(&fork, &me, 1_000 * UNIT);
         let mut sube = Sube::connect_fork(fork.clone()).await.expect("connects");
+        fund(&sube, &me, 1_000 * UNIT);
 
         match sube
             .query(&format!("system/account/{}", hex0x(&me)))
@@ -265,8 +248,8 @@ fn failed_dispatch_is_included_and_invalid_is_rejected() {
     smol::block_on(async {
         let fork = fork();
         let (signer, me) = signer().await;
-        fund(&fork, &me, 10 * UNIT);
         let mut sube = Sube::connect_fork(fork.clone()).await.expect("connects");
+        fund(&sube, &me, 10 * UNIT);
 
         // Pays fees but can't transfer more than it has: included, failed.
         let receipt = transfer(
@@ -327,8 +310,8 @@ fn broadcast_from_another_session_reaches_sube() {
     smol::block_on(async {
         let fork = fork();
         let (signer, me) = signer().await;
-        fund(&fork, &me, 100 * UNIT);
         let mut sube = Sube::connect_fork(fork.clone()).await.expect("connects");
+        fund(&sube, &me, 100 * UNIT);
 
         let ext = transfer_extrinsic(
             &mut sube,
@@ -349,5 +332,64 @@ fn broadcast_from_another_session_reaches_sube() {
             sube.next_finalized().await,
             Ok(ChainEvent::Finalized { .. })
         ));
+    });
+}
+
+#[test]
+#[ignore]
+fn dev_operations_fund_accounts_and_let_time_pass() {
+    smol::block_on(async {
+        let fork = fork();
+        let mut sube = Sube::connect_fork(fork.clone()).await.expect("connects");
+        let (signer, me) = signer().await;
+        let issuance_key = [twox128(b"Balances"), twox128(b"TotalIssuance")].concat();
+        let issuance = || {
+            let fork = fork.borrow();
+            let bytes = fork
+                .storage(fork.head_index(), None, &issuance_key)
+                .unwrap();
+            u128::from_le_bytes(bytes.try_into().unwrap())
+        };
+
+        // The account is written as the runtime lays it out, and its balance
+        // is part of the issuance.
+        let dev = sube.dev().expect("a fork");
+        let (before, head) = (issuance(), fork.borrow().head().number);
+        assert_eq!(free_balance(&fork, &me), None);
+        dev.endow(&me, 10 * UNIT).expect("endows");
+        assert_eq!(free_balance(&fork, &me), Some(10 * UNIT));
+        assert_eq!(issuance(), before + 10 * UNIT);
+        assert_eq!(fork.borrow().head().number, head, "no block was built");
+        // An account that exists keeps what it has.
+        let again = dev.endow(&me, UNIT).expect_err("it exists");
+        assert!(matches!(again, Error::OperationFailed(_)), "{again:?}");
+        assert_eq!(issuance(), before + 10 * UNIT);
+
+        // A block an hour of relay blocks later: the runtime's clock follows.
+        let now = dev.timestamp().expect("a timestamp");
+        dev.advance(600).expect("advances");
+        assert_eq!(fork.borrow().head().number, head + 1);
+        assert_eq!(
+            dev.timestamp().expect("a timestamp"),
+            now + 600 * sube::fork::SLOT_DURATION_MS
+        );
+        // Kreivo's scheduler serves the hour that was skipped over the next
+        // blocks and fills them meanwhile.
+        for _ in 0..40 {
+            fork.borrow_mut().new_block().expect("builds");
+        }
+
+        // The funded account pays for a transfer.
+        let receipt = transfer(
+            &mut sube,
+            &signer,
+            [0x48; 32],
+            UNIT,
+            TransactionOptions::default(),
+        )
+        .await
+        .expect("transfer");
+        assert_eq!(receipt.dispatch_outcome, DispatchOutcome::Success);
+        assert_eq!(free_balance(&fork, &[0x48; 32]), Some(UNIT));
     });
 }

@@ -92,6 +92,8 @@ mod prelude {
 #[cfg(any(feature = "ws", feature = "smoldot-std", feature = "fork"))]
 pub mod backend;
 pub mod builder;
+#[cfg(feature = "fork")]
+pub mod dev;
 pub mod extrinsic;
 mod hasher;
 #[cfg(feature = "libwallet")]

@@ -74,6 +74,10 @@
   fork and production builds a node or light client with the same code.
   `Sube::connect_fork` opens a session on a shared fork, `Sube::fork`
   returns it for dev operations, and `sube::fork` re-exports the engine.
+- `Sube::dev` gives the development operations of a fork (`sube::dev::Dev`):
+  `endow` creates a funded account and counts it in the issuance,
+  `timestamp` reads the runtime's clock and `advance` builds a block a number
+  of relay chain blocks later.
 - Metadata-driven V4 address/signature encoding, 64-block mortal checkpoints,
   optional-extension `None` defaults, transaction diagnostics and receipts.
 - `Signer::signature_variant` names the metadata signature variant a signer
