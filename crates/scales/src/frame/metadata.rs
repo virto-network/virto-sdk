@@ -67,6 +67,28 @@ pub struct RawMetadata {
     pub types: Vec<TypeDefOwned>,
     pub pallets: Vec<RawPallet>,
     pub extrinsic: RawExtrinsic,
+    /// The runtime APIs. Metadata V14 has none, and a filtered decode keeps
+    /// none: their types are not among the ones it keeps.
+    pub apis: Vec<RawRuntimeApi>,
+}
+
+/// A runtime API: a trait the runtime implements, such as `ContractsApi`.
+pub struct RawRuntimeApi {
+    pub name: String,
+    pub methods: Vec<RawRuntimeMethod>,
+}
+
+/// A method of a runtime API. It is called as `<api>_<method>`, with its
+/// inputs encoded one after another, and answers a value of `output`.
+pub struct RawRuntimeMethod {
+    pub name: String,
+    pub inputs: Vec<RawRuntimeInput>,
+    pub output: u32,
+}
+
+pub struct RawRuntimeInput {
+    pub name: String,
+    pub ty: u32,
 }
 
 // --- Lightweight pallet scan (for two-request metadata fetch) ---
@@ -262,6 +284,7 @@ pub fn decode_metadata_filtered(data: &[u8], pallet_filter: &[&str]) -> Result<R
         types,
         pallets,
         extrinsic,
+        apis: Vec::new(),
     })
 }
 
@@ -288,15 +311,54 @@ pub fn decode_metadata(data: &[u8]) -> Result<RawMetadata, Error> {
         pallets.push(decode_pallet(&mut c, version)?);
     }
     let extrinsic = decode_extrinsic(&mut c, version)?;
+    let apis = if version >= 15 {
+        decode_runtime_apis(&mut c)?
+    } else {
+        Vec::new()
+    };
 
     Ok(RawMetadata {
         types,
         pallets,
         extrinsic,
+        apis,
     })
 }
 
 // --- Internal helpers ---
+
+/// The runtime API section of metadata V15, which follows the extrinsic's.
+fn decode_runtime_apis(c: &mut Cursor) -> Result<Vec<RawRuntimeApi>, Error> {
+    let _runtime_ty = c.read_compact_u32()?;
+    let api_count = c.read_compact_u32()?;
+    let mut apis = Vec::new();
+    for _ in 0..api_count {
+        let name = c.read_string()?;
+        let method_count = c.read_compact_u32()?;
+        let mut methods = Vec::new();
+        for _ in 0..method_count {
+            let name = c.read_string()?;
+            let input_count = c.read_compact_u32()?;
+            let mut inputs = Vec::new();
+            for _ in 0..input_count {
+                inputs.push(RawRuntimeInput {
+                    name: c.read_string()?,
+                    ty: c.read_compact_u32()?,
+                });
+            }
+            let output = c.read_compact_u32()?;
+            c.skip_vec_string()?; // docs
+            methods.push(RawRuntimeMethod {
+                name,
+                inputs,
+                output,
+            });
+        }
+        c.skip_vec_string()?; // docs
+        apis.push(RawRuntimeApi { name, methods });
+    }
+    Ok(apis)
+}
 
 fn read_header(c: &mut Cursor) -> Result<u8, Error> {
     let magic = c.read_bytes(4)?;
@@ -906,6 +968,126 @@ mod tests {
         assert_eq!(raw.pallets.len(), 44);
         assert!(raw.pallets.iter().any(|p| p.name == "System"));
         assert!(raw.pallets.iter().any(|p| p.name == "Balances"));
+    }
+
+    #[test]
+    fn runtime_apis_are_listed_with_their_types() {
+        let raw = decode_metadata(KREIVO_META).unwrap();
+        let method = |api: &str, method: &str| {
+            raw.apis
+                .iter()
+                .find(|a| a.name == api)
+                .and_then(|a| a.methods.iter().find(|m| m.name == method))
+                .unwrap_or_else(|| panic!("{api}.{method}"))
+        };
+        for api in ["Core", "Metadata", "TaggedTransactionQueue", "ContractsApi"] {
+            assert!(raw.apis.iter().any(|a| a.name == api), "{api}");
+        }
+        assert!(method("Core", "version").inputs.is_empty());
+        let call = method("ContractsApi", "call");
+        let names: Vec<&str> = call.inputs.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "origin",
+                "dest",
+                "value",
+                "gas_limit",
+                "storage_deposit_limit",
+                "input_data"
+            ]
+        );
+
+        let registry = Registry::new(raw.types);
+        let ty = |id| registry.resolve(id).expect("in the registry");
+        // The answer of a contract call is read by these names.
+        let TypeDef::Struct(fields) = ty(call.output) else {
+            panic!("ContractResult is a struct");
+        };
+        let fields: Vec<&str> = fields.iter().map(|f| f.name).collect();
+        assert!(fields.contains(&"gas_required"), "{fields:?}");
+        assert!(fields.contains(&"result"), "{fields:?}");
+        assert!(matches!(ty(call.inputs[2].ty), TypeDef::U128));
+        let at_version = method("Metadata", "metadata_at_version");
+        assert!(matches!(ty(at_version.inputs[0].ty), TypeDef::U32));
+        assert!(
+            matches!(ty(at_version.output), TypeDef::Variant(option) if option.name() == "Option")
+        );
+        for api in &raw.apis {
+            for method in &api.methods {
+                assert!(registry.resolve(method.output).is_some());
+                for input in &method.inputs {
+                    assert!(registry.resolve(input.ty).is_some());
+                }
+            }
+        }
+    }
+
+    /// Metadata without types or pallets, up to its extrinsic section.
+    fn empty_metadata(version: u8) -> Vec<u8> {
+        let mut bytes = b"meta".to_vec();
+        bytes.extend([version, 0, 0]);
+        match version {
+            // ty, version, no extensions
+            14 => bytes.extend([0, 4, 0]),
+            // version, address, call, signature, extra, no extensions
+            _ => bytes.extend([4, 0, 0, 0, 0, 0]),
+        }
+        bytes
+    }
+
+    #[test]
+    fn the_runtime_api_section_is_read_as_v15_lays_it_out() {
+        let mut bytes = empty_metadata(15);
+        bytes.push(0); // the runtime's type
+        bytes.push(2 << 2); // two APIs
+                            // `Core { fn version() -> 7; }`, with a line of documentation each
+        bytes.extend([4 << 2]);
+        bytes.extend(b"Core");
+        bytes.push(1 << 2);
+        bytes.extend([7 << 2]);
+        bytes.extend(b"version");
+        bytes.extend([0, 7 << 2, 1 << 2, 1 << 2, b'd', 1 << 2, 1 << 2, b'd']);
+        // `Api { fn call(at: 3, input: 5) -> 9; }`, without documentation
+        bytes.extend([3 << 2]);
+        bytes.extend(b"Api");
+        bytes.push(1 << 2);
+        bytes.extend([4 << 2]);
+        bytes.extend(b"call");
+        bytes.extend([2 << 2, 2 << 2, b'a', b't', 3 << 2, 5 << 2]);
+        bytes.extend(b"input");
+        bytes.extend([5 << 2, 9 << 2, 0, 0]);
+        // What follows the section is not read.
+        bytes.extend([0xff; 4]);
+
+        let apis = decode_metadata(&bytes).unwrap().apis;
+        assert_eq!(apis.len(), 2);
+        assert_eq!(apis[0].name, "Core");
+        assert_eq!(apis[0].methods[0].name, "version");
+        assert!(apis[0].methods[0].inputs.is_empty());
+        assert_eq!(apis[0].methods[0].output, 7);
+        let call = &apis[1].methods[0];
+        assert_eq!((apis[1].name.as_str(), call.name.as_str()), ("Api", "call"));
+        let inputs: Vec<(&str, u32)> = call
+            .inputs
+            .iter()
+            .map(|i| (i.name.as_str(), i.ty))
+            .collect();
+        assert_eq!(inputs, [("at", 3), ("input", 5)]);
+        assert_eq!(call.output, 9);
+
+        // A section that ends early is an error.
+        bytes.truncate(bytes.len() - 8);
+        assert!(decode_metadata(&bytes).is_err());
+    }
+
+    #[test]
+    fn metadata_v14_and_a_filtered_decode_have_no_runtime_apis() {
+        let mut v14 = empty_metadata(14);
+        v14.push(0); // the runtime's type, where V14 ends
+        assert!(decode_metadata(&v14).unwrap().apis.is_empty());
+        let filtered = decode_metadata_filtered(KREIVO_META, &["Balances"]).unwrap();
+        assert!(filtered.apis.is_empty());
     }
 
     #[test]

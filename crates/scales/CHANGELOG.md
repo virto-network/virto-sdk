@@ -4,6 +4,10 @@
 
 - scale-serialization is now GPL-3.0-or-later, like the rest of the Virto
   SDK. Releases up to 1.2.0 remain Apache-2.0.
+- `decode_metadata` reads the runtime API section of metadata V15 into
+  `RawMetadata::apis`: each API's methods, with the type ids of their inputs
+  and of their answer. It is empty for V14 and after a filtered decode.
+  Code that builds a `RawMetadata` literal must set the new field.
 
 ## 1.2.0
 
