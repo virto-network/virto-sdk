@@ -7,7 +7,9 @@
 - `decode_metadata` reads the runtime API section of metadata V15 into
   `RawMetadata::apis`: each API's methods, with the type ids of their inputs
   and of their answer. It is empty for V14 and after a filtered decode.
-  Code that builds a `RawMetadata` literal must set the new field.
+  Code that builds a `RawMetadata` literal must set the new field, and code
+  that takes one apart must name it. Metadata V15 whose runtime API section
+  is missing or cut short, which used to decode, is now an error.
 
 ## 1.2.0
 

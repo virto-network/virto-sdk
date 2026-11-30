@@ -73,6 +73,7 @@ pub struct RawMetadata {
 }
 
 /// A runtime API: a trait the runtime implements, such as `ContractsApi`.
+#[non_exhaustive]
 pub struct RawRuntimeApi {
     pub name: String,
     pub methods: Vec<RawRuntimeMethod>,
@@ -80,12 +81,15 @@ pub struct RawRuntimeApi {
 
 /// A method of a runtime API. It is called as `<api>_<method>`, with its
 /// inputs encoded one after another, and answers a value of `output`.
+#[non_exhaustive]
 pub struct RawRuntimeMethod {
     pub name: String,
     pub inputs: Vec<RawRuntimeInput>,
     pub output: u32,
 }
 
+/// An input of a runtime API method.
+#[non_exhaustive]
 pub struct RawRuntimeInput {
     pub name: String,
     pub ty: u32,
@@ -311,7 +315,8 @@ pub fn decode_metadata(data: &[u8]) -> Result<RawMetadata, Error> {
         pallets.push(decode_pallet(&mut c, version)?);
     }
     let extrinsic = decode_extrinsic(&mut c, version)?;
-    let apis = if version >= 15 {
+    // The section as V15 lays it out: a later version needs its own reader.
+    let apis = if version == 15 {
         decode_runtime_apis(&mut c)?
     } else {
         Vec::new()
@@ -1057,6 +1062,7 @@ mod tests {
         bytes.extend([2 << 2, 2 << 2, b'a', b't', 3 << 2, 5 << 2]);
         bytes.extend(b"input");
         bytes.extend([5 << 2, 9 << 2, 0, 0]);
+        let section = bytes.len();
         // What follows the section is not read.
         bytes.extend([0xff; 4]);
 
@@ -1076,15 +1082,23 @@ mod tests {
         assert_eq!(inputs, [("at", 3), ("input", 5)]);
         assert_eq!(call.output, 9);
 
-        // A section that ends early is an error.
-        bytes.truncate(bytes.len() - 8);
-        assert!(decode_metadata(&bytes).is_err());
+        // A section that ends early, wherever it ends, is an error.
+        let start = empty_metadata(15).len();
+        for end in start..section {
+            assert!(decode_metadata(&bytes[..end]).is_err(), "ends at {end}");
+        }
+        assert!(decode_metadata(&bytes[..section]).is_ok());
     }
 
     #[test]
     fn metadata_v14_and_a_filtered_decode_have_no_runtime_apis() {
         let mut v14 = empty_metadata(14);
         v14.push(0); // the runtime's type, where V14 ends
+        assert!(decode_metadata(&v14).unwrap().apis.is_empty());
+        // What would be an API in V15 is not read as one.
+        v14.extend([1 << 2, 4 << 2]);
+        v14.extend(b"Core");
+        v14.extend([0, 0]);
         assert!(decode_metadata(&v14).unwrap().apis.is_empty());
         let filtered = decode_metadata_filtered(KREIVO_META, &["Balances"]).unwrap();
         assert!(filtered.apis.is_empty());
