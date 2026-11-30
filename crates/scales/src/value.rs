@@ -176,7 +176,9 @@ impl<'a> Value<'a> {
         compact_value(self.data).ok()
     }
 
-    /// The bytes of a `Vec<u8>` or a `[u8; N]`, without a length prefix.
+    /// The bytes of a `Vec<u8>` or a `[u8; N]`, without a length prefix. A
+    /// newtype around one, such as an account id, is read through
+    /// [`inner`](Self::inner) first.
     pub fn as_bytes(&self) -> Option<&'a [u8]> {
         let is_u8 = |ty| matches!(self.registry.resolve(ty), Some(TypeDef::U8));
         match self.ty()? {
@@ -189,7 +191,7 @@ impl<'a> Value<'a> {
         self.data.get(prefix..prefix.checked_add(len)?)
     }
 
-    /// The value a newtype struct wraps.
+    /// The value a newtype struct wraps: one layer of it.
     pub fn inner(&self) -> Option<Value<'a>> {
         let TypeDef::StructNewType(ty) = self.ty()? else {
             return None;

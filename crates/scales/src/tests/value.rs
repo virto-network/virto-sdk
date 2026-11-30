@@ -649,8 +649,11 @@ fn a_compact_integer_is_read_at_every_width() {
         let data = Compact(value).encode();
         let v = Value::new(&data, id, &reg);
         assert_eq!(v.as_compact(), Some(value));
-        // What a serializer is handed: text and JSON are written from it.
-        assert_eq!(serialized_u128(&v), Some(value));
+        assert_eq!(crate::to_text(&v).unwrap(), value.to_string());
+        assert_eq!(v.to_string(), value.to_string());
+        assert_eq!(serde_json::to_string(&v).unwrap(), value.to_string());
+        // A `serde_json::Value` holds no more than 64 bits.
+        assert_eq!(to_value(&v).is_ok(), u64::try_from(value).is_ok());
     }
 
     // Not a compact type, a truncated one, and one wider than 128 bits.
@@ -663,97 +666,6 @@ fn a_compact_integer_is_read_at_every_width() {
     let mut too_wide = vec![(13 << 2) | 0b11];
     too_wide.extend([1; 17]);
     assert_eq!(Value::new(&too_wide, id, &reg).as_compact(), None);
-}
-
-/// The integer `value` gives a serializer, if it gives one.
-fn serialized_u128(value: &Value<'_>) -> Option<u128> {
-    use serde::ser::{Impossible, Serialize, Serializer};
-
-    struct Integer;
-    type No = Impossible<u128, core::fmt::Error>;
-    macro_rules! refuse {
-        ($($method:ident($($ty:ty),*))*) => {$(
-            fn $method(self $(, _: $ty)*) -> Result<u128, core::fmt::Error> {
-                Err(core::fmt::Error)
-            }
-        )*};
-    }
-    impl Serializer for Integer {
-        type Ok = u128;
-        type Error = core::fmt::Error;
-        type SerializeSeq = No;
-        type SerializeTuple = No;
-        type SerializeTupleStruct = No;
-        type SerializeTupleVariant = No;
-        type SerializeMap = No;
-        type SerializeStruct = No;
-        type SerializeStructVariant = No;
-
-        fn serialize_u128(self, v: u128) -> Result<u128, core::fmt::Error> {
-            Ok(v)
-        }
-        refuse! {
-            serialize_bool(bool) serialize_i8(i8) serialize_i16(i16) serialize_i32(i32)
-            serialize_i64(i64) serialize_u8(u8) serialize_u16(u16) serialize_u32(u32)
-            serialize_u64(u64) serialize_f32(f32) serialize_f64(f64) serialize_char(char)
-            serialize_str(&str) serialize_bytes(&[u8]) serialize_none() serialize_unit()
-            serialize_unit_struct(&'static str)
-            serialize_unit_variant(&'static str, u32, &'static str)
-        }
-        fn serialize_some<T: Serialize + ?Sized>(self, _: &T) -> Result<u128, core::fmt::Error> {
-            Err(core::fmt::Error)
-        }
-        fn serialize_newtype_struct<T: Serialize + ?Sized>(
-            self,
-            _: &'static str,
-            _: &T,
-        ) -> Result<u128, core::fmt::Error> {
-            Err(core::fmt::Error)
-        }
-        fn serialize_newtype_variant<T: Serialize + ?Sized>(
-            self,
-            _: &'static str,
-            _: u32,
-            _: &'static str,
-            _: &T,
-        ) -> Result<u128, core::fmt::Error> {
-            Err(core::fmt::Error)
-        }
-        fn serialize_seq(self, _: Option<usize>) -> Result<No, core::fmt::Error> {
-            Err(core::fmt::Error)
-        }
-        fn serialize_tuple(self, _: usize) -> Result<No, core::fmt::Error> {
-            Err(core::fmt::Error)
-        }
-        fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<No, core::fmt::Error> {
-            Err(core::fmt::Error)
-        }
-        fn serialize_tuple_variant(
-            self,
-            _: &'static str,
-            _: u32,
-            _: &'static str,
-            _: usize,
-        ) -> Result<No, core::fmt::Error> {
-            Err(core::fmt::Error)
-        }
-        fn serialize_map(self, _: Option<usize>) -> Result<No, core::fmt::Error> {
-            Err(core::fmt::Error)
-        }
-        fn serialize_struct(self, _: &'static str, _: usize) -> Result<No, core::fmt::Error> {
-            Err(core::fmt::Error)
-        }
-        fn serialize_struct_variant(
-            self,
-            _: &'static str,
-            _: u32,
-            _: &'static str,
-            _: usize,
-        ) -> Result<No, core::fmt::Error> {
-            Err(core::fmt::Error)
-        }
-    }
-    value.serialize(Integer).ok()
 }
 
 #[test]
