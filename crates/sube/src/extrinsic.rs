@@ -357,8 +357,8 @@ pub struct ChainContext {
 }
 
 impl ChainContext {
-    /// The last block a transaction built in this context is valid in, or
-    /// `None` for an immortal one.
+    /// The block at which a transaction built in this context stops being
+    /// valid, the end of its era, or `None` for an immortal one.
     pub fn expires_at(&self) -> Option<u64> {
         expiry(self.checkpoint_number, self.mortality)
     }

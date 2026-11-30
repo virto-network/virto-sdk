@@ -321,10 +321,11 @@ fn a_pending_transaction_finishes_as_the_one_step_assembly() {
     assert_eq!(extrinsic.authorization.signing_account, vec![0x02; 32]);
 }
 
-/// The answer is for one transaction: a `Pending` whose call or context
-/// changed after the device was asked is refused.
+/// A `Pending` whose call or context changed after the device was asked is
+/// refused. The answer itself is the runtime's to verify: `finish` builds
+/// the extrinsic from whatever credential it is given.
 #[test]
-fn a_pending_transaction_refuses_an_answer_to_another_challenge() {
+fn a_pending_transaction_that_changed_is_refused() {
     let meta = Metadata::from_bytes(KREIVO_META).expect("decode");
     let config = pass::PassRuntimeConfig::discover(&meta).expect("pass config");
     let call = pass::workflow::prepare_remove_device(&meta, &config, pass::DeviceId([0x11; 32]))
@@ -334,7 +335,8 @@ fn a_pending_transaction_refuses_an_answer_to_another_challenge() {
         &pending.request,
         pass::key::SignatureType::Sr25519,
         &[9; 64],
-    );
+    )
+    .expect("credential");
     pending
         .finish(credential.clone(), &meta)
         .expect("the unchanged transaction finishes");
@@ -368,17 +370,74 @@ fn a_registration_from_an_attestation_is_the_enrollment_call() {
         &[7; 32],
         pass::key::SignatureType::Sr25519,
         &[9; 64],
-    );
+    )
+    .expect("attestation");
     assert_eq!(attestation.device_id, pass::key::device_id(&[7; 32]));
     assert_eq!(attestation.device_id, pass::DeviceId([7; 32]));
     let call =
         pass::workflow::prepare_register(&meta, &config, user, &attestation).expect("register");
+
+    /// The key at hand, which signs as the one elsewhere did.
+    struct KeyAtHand;
+    impl pass::DeviceAuthenticator for KeyAtHand {
+        fn variant(&self) -> &'static str {
+            pass::key::VARIANT
+        }
+        async fn attest(&self, request: &ChallengeRequest) -> Result<DeviceAttestation> {
+            pass::key::attestation(
+                request,
+                &[7; 32],
+                pass::key::SignatureType::Sr25519,
+                &[9; 64],
+            )
+        }
+        async fn assert(&self, _: &ChallengeRequest) -> Result<DynValue> {
+            unreachable!("enrolling never asserts")
+        }
+    }
+    let draft = futures_lite::future::block_on(pass::workflow::prepare_enrollment(
+        &meta, &config, user, 42, [0x99; 32], &KeyAtHand,
+    ))
+    .expect("enrollment");
+    assert_eq!(call, draft.call);
     assert_eq!(call.pallet, config.pallet);
-    assert!(!call.bytes.is_empty());
 
     let unknown = DeviceAttestation {
         variant: "Unknown".into(),
         ..attestation
     };
     assert!(pass::workflow::prepare_register(&meta, &config, user, &unknown).is_err());
+}
+
+/// A signature or a public key of another length than its type's is refused:
+/// it would be written as it comes, into an extrinsic of another shape.
+#[test]
+fn a_key_answer_of_the_wrong_length_is_refused() {
+    use pass::key::SignatureType::{Ecdsa, Ed25519, Sr25519};
+
+    let request = ChallengeRequest::enrollment(
+        pass::HashedUserId([0x44; 32]),
+        pass::Account([0x33; 32]),
+        pass::AuthorityId([0x22; 32]),
+        42,
+        &[0x99; 32],
+    );
+    for (kind, signature) in [(Sr25519, 64), (Ed25519, 64), (Ecdsa, 65)] {
+        assert!(pass::key::credential(&request, kind, &vec![9; signature]).is_ok());
+        for other in [0, 10, signature - 1, signature + 1, 200] {
+            assert!(
+                pass::key::credential(&request, kind, &vec![9; other]).is_err(),
+                "{kind:?} takes {other} bytes"
+            );
+        }
+    }
+    let attest = |key: usize, kind, signature: usize| {
+        pass::key::attestation(&request, &vec![7; key], kind, &vec![9; signature])
+    };
+    assert!(attest(32, Sr25519, 64).is_ok());
+    assert!(attest(33, Ecdsa, 65).is_ok());
+    assert!(attest(32, Sr25519, 65).is_err());
+    assert!(attest(33, Sr25519, 64).is_err());
+    assert!(attest(32, Ecdsa, 65).is_err());
+    assert!(attest(0, Ed25519, 64).is_err());
 }

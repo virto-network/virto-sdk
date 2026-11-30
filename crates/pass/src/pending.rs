@@ -19,11 +19,17 @@ use crate::workflow::ChallengeRequest;
 ///
 /// The challenge commits to the chain context the `Pending` was made in:
 /// its era and the account's nonce. So the answer is good until
-/// [`expires_at`](Self::expires_at), and only while the account's nonce is
-/// unchanged: any other transaction of the pass account that lands first,
-/// one made with a session key included, makes this one stale, and two
-/// `Pending`s made from the same context cannot both land.
+/// [`expires_at`](Self::expires_at) at the latest, and only while the
+/// account's nonce is unchanged: any other transaction of the pass account
+/// that lands first, one made with a session key included, makes this one
+/// stale, and two `Pending`s made from the same context cannot both land.
+///
+/// The runtime's challenger may set a second limit: one that binds a
+/// challenge to a recent block, `identity.context`, stops accepting it once
+/// that block is too old. That window is the runtime's and is not counted
+/// in `expires_at`: under an era longer than it, the answer expires earlier.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Pending {
     /// Who the transaction is authenticated as.
     pub identity: PassIdentity,
@@ -66,8 +72,8 @@ impl Pending {
         })
     }
 
-    /// The last block this transaction is valid in, or `None` if it does
-    /// not expire.
+    /// The block at which this transaction stops being valid, the end of
+    /// its era, or `None` if it has no era.
     pub fn expires_at(&self) -> Option<u64> {
         self.context.expires_at()
     }
@@ -76,8 +82,11 @@ impl Pending {
     /// [`request`](Self::request), ready for
     /// [`Sube::submit_transaction`](sube::Sube::submit_transaction).
     ///
-    /// Fails if `metadata` no longer gives the challenge the device
-    /// answered, as after a runtime upgrade.
+    /// Fails if the `Pending` no longer gives the challenge the device was
+    /// asked: a field changed, or `metadata` describes other extensions.
+    /// `credential` is not verified here: the runtime does that, and refuses
+    /// the transaction. Neither is the runtime version, which
+    /// `submit_transaction` compares with the chain's.
     pub fn finish(&self, credential: DynValue, metadata: &Metadata) -> Result<EncodedExtrinsic> {
         let asked = self.identity.challenge(
             &self.call.bytes,

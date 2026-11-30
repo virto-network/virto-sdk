@@ -62,21 +62,17 @@ impl<S: libwallet::Signer> DeviceAuthenticator for WalletDevice<'_, S> {
 
     async fn attest(&self, request: &ChallengeRequest) -> Result<DeviceAttestation> {
         let signature = self.sign(request).await?;
-        Ok(key::attestation(
+        key::attestation(
             request,
             &self.public_key,
             self.signature_type,
             signature.as_ref(),
-        ))
+        )
     }
 
     async fn assert(&self, request: &ChallengeRequest) -> Result<DynValue> {
         let signature = self.sign(request).await?;
-        Ok(key::credential(
-            request,
-            self.signature_type,
-            signature.as_ref(),
-        ))
+        key::credential(request, self.signature_type, signature.as_ref())
     }
 }
 

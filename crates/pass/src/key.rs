@@ -6,8 +6,10 @@
 //! code that builds the transaction: sign
 //! [`ChallengeRequest::signed_message`] and pass the signature in.
 
+use alloc::format;
+
 use blake2::{Blake2b256, Digest};
-use sube::DynValue;
+use sube::{DynValue, Error, Result};
 
 use crate::DeviceId;
 use crate::workflow::{ChallengeRequest, DeviceAttestation};
@@ -38,6 +40,14 @@ impl SignatureType {
             Self::Ecdsa => "Ecdsa",
         }
     }
+
+    /// Length in bytes of a signature and of a public key of this type.
+    fn lengths(self) -> (usize, usize) {
+        match self {
+            Self::Sr25519 | Self::Ed25519 => (64, 32),
+            Self::Ecdsa => (65, 33),
+        }
+    }
 }
 
 /// The device id of a key: the public key itself for sr25519 and ed25519,
@@ -49,42 +59,75 @@ pub fn device_id(public_key: &[u8]) -> DeviceId {
     })
 }
 
-/// `signature` as a `MultiSignature` value.
-fn signature_value(kind: SignatureType, signature: &[u8]) -> DynValue {
-    DynValue::obj(&[(kind.variant_name(), DynValue::from(signature))])
+/// `signature` as a `MultiSignature` value. One of another length is
+/// refused: it would be written as it comes, into bytes the runtime cannot
+/// read.
+fn signature_value(kind: SignatureType, signature: &[u8]) -> Result<DynValue> {
+    let (length, _) = kind.lengths();
+    if signature.len() != length {
+        return Err(Error::Signing(format!(
+            "{} bytes are not a {} signature, which has {length}",
+            signature.len(),
+            kind.variant_name(),
+        )));
+    }
+    Ok(DynValue::obj(&[(
+        kind.variant_name(),
+        DynValue::from(signature),
+    )]))
 }
 
 /// The attestation that registers the key `public_key`, given its
 /// `signature` over `request.signed_message()`.
+///
+/// Fails if either is not as long as `kind` makes them. The signature
+/// itself is verified by the runtime, not here.
 pub fn attestation(
     request: &ChallengeRequest,
     public_key: &[u8],
     kind: SignatureType,
     signature: &[u8],
-) -> DeviceAttestation {
+) -> Result<DeviceAttestation> {
+    let (_, length) = kind.lengths();
+    if public_key.len() != length {
+        return Err(Error::Signing(format!(
+            "{} bytes are not a {} public key, which has {length}",
+            public_key.len(),
+            kind.variant_name(),
+        )));
+    }
+    let signature = signature_value(kind, signature)?;
     let device_id = device_id(public_key);
-    DeviceAttestation {
+    Ok(DeviceAttestation {
         device_id,
         variant: VARIANT.into(),
         // substrate-keys `KeyRegistration { public, message, signature }`.
         payload: DynValue::obj(&[
             ("public", DynValue::from(device_id.0)),
             ("message", request.message_value()),
-            ("signature", signature_value(kind, signature)),
+            ("signature", signature),
         ]),
-    }
+    })
 }
 
 /// The credential that answers `request`, given the key's `signature` over
 /// `request.signed_message()`.
-pub fn credential(request: &ChallengeRequest, kind: SignatureType, signature: &[u8]) -> DynValue {
+///
+/// Fails if `signature` is not as long as `kind` makes it. The signature
+/// itself is verified by the runtime, not here.
+pub fn credential(
+    request: &ChallengeRequest,
+    kind: SignatureType,
+    signature: &[u8],
+) -> Result<DynValue> {
+    let signature = signature_value(kind, signature)?;
     // substrate-keys `KeySignature { user_id, message, signature }`.
-    DynValue::obj(&[(
+    Ok(DynValue::obj(&[(
         VARIANT,
         DynValue::obj(&[
             ("user_id", DynValue::from(request.user_id.0)),
             ("message", request.message_value()),
-            ("signature", signature_value(kind, signature)),
+            ("signature", signature),
         ]),
-    )])
+    )]))
 }
