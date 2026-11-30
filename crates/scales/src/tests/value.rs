@@ -775,3 +775,144 @@ fn test_registry_resolve_invalid_id() {
     assert!(reg.resolve(1).is_none());
     assert!(reg.resolve(u32::MAX).is_none());
 }
+
+#[test]
+fn an_array_is_as_long_as_its_elements() {
+    use alloc::string::String;
+
+    #[derive(Encode, TypeInfo)]
+    struct Named {
+        names: [String; 3],
+        after: u16,
+    }
+    let input = Named {
+        names: ["a".into(), String::new(), "bcd".into()],
+        after: 0xBEEF,
+    };
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data, id, &reg);
+    assert_eq!(v.size().unwrap(), data.len());
+
+    let names = v.field("names").unwrap();
+    assert_eq!(names.size().unwrap(), data.len() - 2);
+    assert_eq!(names.array_get(0).unwrap().as_str(), Some("a"));
+    assert_eq!(names.array_get(1).unwrap().as_str(), Some(""));
+    assert_eq!(names.array_get(2).unwrap().as_str(), Some("bcd"));
+    assert!(names.array_get(3).is_none());
+    assert_eq!(v.field("after").unwrap().as_u16(), Some(0xBEEF));
+
+    // Elements of one size, and none at all.
+    let ids = [[7u8; 32], [9u8; 32]];
+    let data = ids.encode();
+    let (id, reg) = register(&ids);
+    let v = Value::new(&data, id, &reg);
+    assert_eq!(v.size().unwrap(), 64);
+    assert_eq!(v.array_get(1).unwrap().as_ref(), &[9u8; 32]);
+
+    let none: [String; 0] = [];
+    let (id, reg) = register(&none);
+    let v = Value::new(&[], id, &reg);
+    assert_eq!(v.size().unwrap(), 0);
+    assert!(v.array_get(0).is_none());
+}
+
+#[test]
+fn an_array_shorter_than_its_type_has_no_size() {
+    use alloc::string::String;
+
+    let input: [String; 3] = ["a".into(), "b".into(), "c".into()];
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let cut = &data[..data.len() - 2];
+    let v = Value::new(cut, id, &reg);
+    assert!(v.size().is_err());
+    assert_eq!(v.array_get(1).unwrap().as_str(), Some("b"));
+    assert!(v.array_get(2).is_none());
+}
+
+#[test]
+fn a_length_beyond_the_address_space_is_refused() {
+    // A string that says it is 2^64 - 1 bytes long.
+    let mut data = alloc::vec![0b0001_0011u8];
+    data.extend_from_slice(&[0xFF; 8]);
+    let input = alloc::string::String::new();
+    let (id, reg) = register(&input);
+    assert!(Value::new(&data, id, &reg).size().is_err());
+}
+
+#[test]
+fn a_cursor_stops_at_the_end_of_the_data() {
+    use crate::value::Cursor;
+
+    let input = (1u32, 2u32);
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let ty = Value::new(&data, id, &reg).tuple_get(0).unwrap().ty_id;
+
+    let mut cursor = Cursor::new(&data[..5], &reg);
+    assert_eq!(cursor.next_value(ty).unwrap().as_u32(), Some(1));
+    assert!(cursor.next_value(ty).is_err());
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn a_value_cut_short_is_not_serialized() {
+    let input = (1u32, 2u32);
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data[..5], id, &reg);
+    assert!(serde_json::to_value(&v).is_err());
+}
+
+#[test]
+fn a_field_cut_short_is_not_there() {
+    #[derive(Encode, TypeInfo)]
+    struct Named {
+        id: u32,
+        name: alloc::string::String,
+    }
+    #[derive(Encode, TypeInfo)]
+    enum Choice {
+        Two(u8, alloc::string::String),
+    }
+
+    let input = Named {
+        id: 1,
+        name: "name".into(),
+    };
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data[..data.len() - 1], id, &reg);
+    assert_eq!(v.field("id").unwrap().as_u32(), Some(1));
+    assert!(v.field("name").is_none());
+    assert!(v.field_at(1).is_none());
+
+    let input = (1u32, alloc::string::String::from("name"));
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data[..data.len() - 1], id, &reg);
+    assert_eq!(v.tuple_get(0).unwrap().as_u32(), Some(1));
+    assert!(v.tuple_get(1).is_none());
+
+    let input = Choice::Two(1, "name".into());
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data[..data.len() - 1], id, &reg);
+    assert_eq!(v.variant_field_at(0).unwrap().as_u8(), Some(1));
+    assert!(v.variant_field_at(1).is_none());
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn an_integer_cut_short_is_not_serialized() {
+    let (id, reg) = register(&1u32);
+    assert!(serde_json::to_value(Value::new(&[1, 0], id, &reg)).is_err());
+    let (id, reg) = register(&true);
+    assert!(serde_json::to_value(Value::new(&[], id, &reg)).is_err());
+    let (id, reg) = register(&'a');
+    assert!(serde_json::to_value(Value::new(&[0x61], id, &reg)).is_err());
+    let input = Some(7u64);
+    let (id, reg) = register(&input);
+    assert!(serde_json::to_value(Value::new(&input.encode()[..5], id, &reg)).is_err());
+}
