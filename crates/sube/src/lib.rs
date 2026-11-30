@@ -444,7 +444,10 @@ impl Backend for Offline {
 
 // --- Error ---
 
+/// What sube fails with. Later versions may add variants, so a `match` on it
+/// needs a wildcard arm.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum Error {
     ChainUnavailable,
     BadInput,

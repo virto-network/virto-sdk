@@ -62,6 +62,8 @@
 - `ChainContext` gained `checkpoint_number`, `checkpoint_hash`, `mortality`
   and `tip` fields.
 - `Error` gained `RuntimeUpgrade` and `GenesisMismatch` variants.
+- `Error` is `#[non_exhaustive]`: a `match` on it needs a wildcard arm, and
+  a variant added later does not break it.
 - A transaction the chain refuses before including it fails with
   `Error::TransactionInvalid`; it was `OperationFailed("tx invalid: …")`.
   The variant has the node's words and the `ValidityError` the runtime
