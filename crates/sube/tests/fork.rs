@@ -477,3 +477,76 @@ fn broadcast_from_another_session_reaches_sube() {
         ));
     });
 }
+
+#[test]
+#[ignore]
+fn dev_operations_fund_accounts_and_let_time_pass() {
+    smol::block_on(async {
+        let fork = fork();
+        let mut sube = Sube::connect_fork(fork.clone()).await.expect("connects");
+        let (signer, me) = signer().await;
+        let issuance_key = [twox128(b"Balances"), twox128(b"TotalIssuance")].concat();
+        let issuance = || {
+            let fork = fork.borrow();
+            let bytes = fork
+                .storage(fork.head_index(), None, &issuance_key)
+                .unwrap();
+            u128::from_le_bytes(bytes.try_into().unwrap())
+        };
+
+        // The account is written as the runtime lays it out, and its balance
+        // is part of the issuance.
+        let dev = sube.dev().expect("a fork");
+        let (before, head) = (issuance(), fork.borrow().head().number);
+        assert_eq!(free_balance(&fork, &me), None);
+        dev.endow(&me, 10 * UNIT).expect("endows");
+        assert_eq!(free_balance(&fork, &me), Some(10 * UNIT));
+        assert_eq!(issuance(), before + 10 * UNIT);
+        assert_eq!(fork.borrow().head().number, head, "no block was built");
+        // An account that exists keeps what it has.
+        let again = dev.endow(&me, UNIT).expect_err("it exists");
+        assert!(matches!(again, Error::OperationFailed(_)), "{again:?}");
+        // Bytes of another length are no account, and no balance is beyond
+        // what the runtime can count.
+        for id in [&[][..], &[0x11; 20], &[0x22; 40]] {
+            let refused = dev.endow(id, UNIT).expect_err("no account id");
+            assert!(matches!(refused, Error::Encode(_)), "{refused:?}");
+        }
+        let refused = dev.endow(&[0x4a; 32], u128::MAX).expect_err("too much");
+        assert!(matches!(refused, Error::OperationFailed(_)), "{refused:?}");
+        assert_eq!(issuance(), before + 10 * UNIT);
+        // The record is the whole of what the runtime keeps for an account.
+        fund(&fork, &[0x49; 32], 10 * UNIT);
+        let record = |id: &[u8]| {
+            let fork = fork.borrow();
+            fork.storage(fork.head_index(), None, &account_key(id))
+        };
+        assert_eq!(record(&me), record(&[0x49; 32]));
+        assert_eq!(record(&me).map(|record| record.len()), Some(80));
+        assert_eq!(record(&[0x11; 20]), None);
+
+        // A block an hour of relay blocks later: the runtime's clock follows.
+        let now = dev.timestamp().expect("a timestamp");
+        dev.advance(600).expect("advances");
+        assert_eq!(fork.borrow().head().number, head + 1);
+        assert_eq!(
+            dev.timestamp().expect("a timestamp"),
+            now + 600 * sube::fork::SLOT_DURATION_MS
+        );
+        // A transfer is included right after a jump of a week.
+        dev.advance(100_800).expect("advances");
+
+        // The funded account pays for a transfer.
+        let receipt = transfer(
+            &mut sube,
+            &signer,
+            [0x48; 32],
+            UNIT,
+            TransactionOptions::default(),
+        )
+        .await
+        .expect("transfer");
+        assert_eq!(receipt.dispatch_outcome, DispatchOutcome::Success);
+        assert_eq!(free_balance(&fork, &[0x48; 32]), Some(UNIT));
+    });
+}

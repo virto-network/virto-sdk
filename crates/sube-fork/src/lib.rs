@@ -35,6 +35,7 @@ mod util;
 pub use error::{Error, Result};
 pub use executor::{RuntimeInfo, SignaturePolicy};
 pub use fork::{Block, Built, Fork, Rejected, STATE_HISTORY};
+pub use para::SLOT_DURATION_MS;
 pub use rpc::{ForkRpc, RpcError};
 pub use snapshot::{Progress, Snapshot, Transport};
 pub use storage::{Base, Diff, Entries, View};

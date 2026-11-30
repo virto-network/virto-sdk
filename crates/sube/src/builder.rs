@@ -590,6 +590,14 @@ impl Sube {
         }
     }
 
+    /// Development operations on the fork behind this handle: a funded
+    /// account, the passing of time. `None` on other backends.
+    #[cfg(feature = "fork")]
+    pub fn dev(&self) -> Option<crate::dev::Dev<'_>> {
+        self.fork()
+            .map(|fork| crate::dev::Dev::new(fork, &self.metadata))
+    }
+
     /// Re-establish the backend connection using the stored URL. On a fork,
     /// open a new session on the same chain.
     pub async fn reconnect(&mut self) -> SubeResult<()> {
