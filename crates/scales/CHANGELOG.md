@@ -53,6 +53,22 @@
   error instead of that wrong number.
 - `to_text` and `Display` printed a `Compact` the same truncated way.
 
+### Changed
+
+- With type information, an integer that does not fit its type is refused.
+  It used to be cut to the type's width, so `256` for a `u8` was written
+  as `0`. A negative number for an unsigned type is refused too. This holds
+  for each element of a sequence: `[256]` for a `Vec<u8>`, or a byte above
+  127 for an `i8`, is refused.
+
+### Fixed
+
+- With type information, an integer narrower than its type was written at
+  its own width: a `u32` for a `u128` field as four bytes, a `u64` as
+  eight, and any of `u8`, `u16` or `u32` for a compact field as raw bytes.
+  Every integer is now written at the width the type declares, or compact.
+- `i128` is serialized instead of refused.
+
 ## 1.2.0
 
 Serializing with type information is stricter and fixes several encodings,
