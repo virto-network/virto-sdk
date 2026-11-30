@@ -972,3 +972,61 @@ fn null_options_are_none() -> Result<()> {
     assert_eq!(out, call.encode());
     Ok(())
 }
+
+#[test]
+fn more_values_than_a_tuple_has_fields_are_refused() -> Result<()> {
+    #[derive(TypeInfo)]
+    #[allow(dead_code)]
+    struct Pair(u16, u32);
+    #[derive(TypeInfo)]
+    #[allow(dead_code)]
+    enum Choice {
+        Two(u8, u8),
+    }
+
+    let refused = |result: Result<()>| {
+        let error = result.unwrap_err();
+        assert!(
+            matches!(&error, crate::Error::BadInput(reason) if reason.contains("more values")),
+            "{error}"
+        );
+    };
+
+    let (id, reg) = register(&(1u16, 2u32));
+    let mut out = alloc::vec![];
+    // Bytes are a sequence of integers: one for each field, and four more.
+    refused(to_bytes_with_info(
+        &mut out,
+        &alloc::vec![1u8, 0, 2, 0, 0, 0],
+        Some((&reg, id)),
+    ));
+    refused(to_bytes_with_info(
+        &mut out,
+        &serde_json::json!([1, 2, 3]),
+        Some((&reg, id)),
+    ));
+    // A map is taken as its values.
+    refused(to_bytes_with_info(
+        &mut out,
+        &serde_json::json!({ "a": 1, "b": 2, "c": 3 }),
+        Some((&reg, id)),
+    ));
+    out.clear();
+    to_bytes_with_info(&mut out, &serde_json::json!([1, 2]), Some((&reg, id)))?;
+    assert_eq!(out, (1u16, 2u32).encode());
+
+    let (id, reg) = register(&Pair(1, 2));
+    refused(to_bytes_with_info(
+        &mut out,
+        &alloc::vec![1u8, 0, 2, 0, 0, 0],
+        Some((&reg, id)),
+    ));
+
+    let (id, reg) = register(&Choice::Two(1, 2));
+    refused(to_bytes_with_info(
+        &mut out,
+        &serde_json::json!({ "Two": [1, 2, 3] }),
+        Some((&reg, id)),
+    ));
+    Ok(())
+}

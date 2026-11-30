@@ -342,3 +342,56 @@ fn parse_then_format() {
     let output = to_text(&value).unwrap();
     assert_eq!(output, input);
 }
+
+#[test]
+fn arrays_of_elements_that_differ_in_length() {
+    #[derive(Encode, scale_info::TypeInfo)]
+    struct Named {
+        names: [String; 3],
+        after: u16,
+    }
+    roundtrip(
+        &Named {
+            names: ["a".into(), String::new(), "bcd".into()],
+            after: 7,
+        },
+        "(names:..'a';'';'bcd'.;after:7)",
+    );
+    roundtrip(
+        &([Some(1u32), None], true),
+        "(..Option::Some(1);Option::None.;true)",
+    );
+    let none: [String; 0] = [];
+    roundtrip(&(none, 5u8), "(...;5)");
+}
+
+#[test]
+fn a_value_cut_short_is_an_error() {
+    let input = (1u32, 2u32);
+    let encoded = input.encode();
+    let (ty_id, reg) = register(&input);
+    assert!(to_text(&Value::new(&encoded[..5], ty_id, &reg)).is_err());
+    assert!(to_text(&Value::new(&encoded[..3], ty_id, &reg)).is_err());
+}
+
+#[test]
+fn trailing_input_is_cut_between_characters() {
+    use crate::registry::{Registry, TypeDefOwned};
+
+    let reg = Registry::new(alloc::vec![TypeDefOwned::U8]);
+    // The 40th byte of what follows the number is inside an `é`.
+    let input = alloc::format!("1x{}", "é".repeat(100));
+    let err = from_text(&input, &reg, 0).unwrap_err();
+    let msg = alloc::format!("{err}");
+    assert!(
+        msg.contains(&alloc::format!("'x{}...'", "é".repeat(39))),
+        "{msg}"
+    );
+
+    let input = alloc::format!("1{}", "é".repeat(40));
+    let msg = alloc::format!("{}", from_text(&input, &reg, 0).unwrap_err());
+    assert!(
+        msg.contains(&alloc::format!("'{}'", "é".repeat(40))),
+        "{msg}"
+    );
+}

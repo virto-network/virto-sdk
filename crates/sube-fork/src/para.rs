@@ -33,6 +33,11 @@ use crate::header::Header;
 use crate::trie;
 use crate::util::{storage_key, twox64};
 
+/// How long a relay chain block takes, and a block of the parachain, in
+/// milliseconds: what one relay block of [`Fork::time_travel`] adds to the
+/// runtime's clock.
+///
+/// [`Fork::time_travel`]: crate::Fork::time_travel
 pub const SLOT_DURATION_MS: u64 = 6_000;
 /// Consensus engine of the para block's pre-runtime slot digest.
 pub const AURA_ENGINE: &[u8; 4] = b"aura";
