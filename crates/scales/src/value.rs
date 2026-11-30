@@ -68,11 +68,32 @@ fn end_of(registry: &Registry, data: &[u8], at: usize, ty: TypeId) -> Result<usi
 }
 
 /// The size of the first `len` elements of an array of `ty`. Each element is
-/// measured, since two values of one type can differ in length.
+/// measured, since two values of one type can differ in length, unless the
+/// type alone decides it.
 fn array_size(registry: &Registry, data: &[u8], ty: TypeId, len: u32) -> Result<usize, Error> {
-    match leaf_size(registry, ty) {
+    match fixed_size(registry, ty, FIXED_DEPTH) {
         Some(size) => size.checked_mul(len as usize).ok_or(Error::Eof),
         None => (0..len).try_fold(0, |at, _| end_of(registry, data, at, ty)),
+    }
+}
+
+/// How many types deep [`fixed_size`] looks.
+const FIXED_DEPTH: u8 = 16;
+
+/// The size every value of `ty` has, when the type alone decides it: an
+/// integer, a `bool`, a `char`, a unit, or a newtype, array, tuple or struct
+/// of such types. A type nested deeper than `depth` is not looked into.
+fn fixed_size(registry: &Registry, ty: TypeId, depth: u8) -> Option<usize> {
+    let depth = depth.checked_sub(1)?;
+    let add = |size: usize, ty: TypeId| size.checked_add(fixed_size(registry, ty, depth)?);
+    match registry.resolve(ty)? {
+        TypeDef::StructNewType(inner) => fixed_size(registry, inner, depth),
+        TypeDef::Array(inner, len) => fixed_size(registry, inner, depth)?.checked_mul(len as usize),
+        TypeDef::Tuple(tys) | TypeDef::StructTuple(tys) => {
+            tys.iter().try_fold(0, |size, ty| add(size, *ty))
+        }
+        TypeDef::Struct(fields) => fields.iter().try_fold(0, |size, f| add(size, f.ty)),
+        _ => leaf_size(registry, ty),
     }
 }
 
@@ -84,6 +105,21 @@ fn leaf_size(registry: &Registry, ty: TypeId) -> Option<usize> {
         U8 | U16 | U32 | U64 | U128 | I8 | I16 | I32 | I64 | I128 | Bool | Char | StructUnit
     )
     .then(|| ty_size(registry, &[], ty).ok())?
+}
+
+/// Refuse a sequence of `len` elements of `ty` that `data` cannot hold: an
+/// element takes a byte or more, unless its type takes none. The length goes
+/// to a serializer before the elements, and one may reserve memory for it.
+fn fits(registry: &Registry, data: &[u8], ty: TypeId, len: usize) -> Result<(), Error> {
+    let room = match fixed_size(registry, ty, FIXED_DEPTH) {
+        Some(0) => return Ok(()),
+        Some(size) => data.len() / size,
+        None => data.len(),
+    };
+    if len > room {
+        return Err(Error::Eof);
+    }
+    Ok(())
 }
 
 /// A container for SCALE encoded data that can serialize types directly
@@ -111,9 +147,14 @@ impl<'a> Value<'a> {
         self.registry.resolve(self.ty_id)
     }
 
-    /// Byte length of this value's SCALE encoding.
+    /// Byte length of this value's SCALE encoding. A value whose bytes end
+    /// before its type does has none.
     pub fn size(&self) -> Result<usize, Error> {
-        ty_size(self.registry, self.data, self.ty_id)
+        let size = ty_size(self.registry, self.data, self.ty_id)?;
+        if size > self.data.len() {
+            return Err(Error::Eof);
+        }
+        Ok(size)
     }
 
     fn cursor(&self) -> Cursor<'a> {
@@ -584,9 +625,12 @@ impl Serialize for Value<'_> {
                 ser.serialize_u128(v as u128)
             }
             TypeDef::Bytes => {
-                let (_, s) = sequence_size(data).map_err(S::Error::custom)?;
+                let (len, s) = sequence_size(data).map_err(S::Error::custom)?;
                 data.advance(s);
-                ser.serialize_bytes(data)
+                let bytes = data
+                    .get(..len)
+                    .ok_or_else(|| S::Error::custom(Error::Eof))?;
+                ser.serialize_bytes(bytes)
             }
             TypeDef::Char => {
                 let code = data.get_u32_le();
@@ -595,15 +639,19 @@ impl Serialize for Value<'_> {
                 ser.serialize_char(c)
             }
             TypeDef::Str => {
-                let (_, s) = sequence_size(data).map_err(S::Error::custom)?;
+                let (len, s) = sequence_size(data).map_err(S::Error::custom)?;
                 data.advance(s);
+                let text = data
+                    .get(..len)
+                    .ok_or_else(|| S::Error::custom(Error::Eof))?;
                 let text =
-                    str::from_utf8(data).map_err(|_| S::Error::custom(Error::InvalidUtf8))?;
+                    str::from_utf8(text).map_err(|_| S::Error::custom(Error::InvalidUtf8))?;
                 ser.serialize_str(text)
             }
             TypeDef::Sequence(ty_id) => {
                 let (len, p_size) = sequence_size(data).map_err(S::Error::custom)?;
                 data.advance(p_size);
+                fits(self.registry, data, ty_id, len).map_err(S::Error::custom)?;
                 let mut cursor = Cursor::new(data, self.registry);
                 let mut seq = ser.serialize_seq(Some(len))?;
                 for _ in 0..len {
@@ -614,6 +662,9 @@ impl Serialize for Value<'_> {
             TypeDef::Map(ty_k, ty_v) => {
                 let (len, p_size) = sequence_size(data).map_err(S::Error::custom)?;
                 data.advance(p_size);
+                // An entry is as long as its key and its value together.
+                fits(self.registry, data, ty_k, len).map_err(S::Error::custom)?;
+                fits(self.registry, data, ty_v, len).map_err(S::Error::custom)?;
                 let mut cursor = Cursor::new(data, self.registry);
                 let mut state = ser.serialize_map(Some(len))?;
                 for _ in 0..len {

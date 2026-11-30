@@ -1005,6 +1005,12 @@ fn more_values_than_a_tuple_has_fields_are_refused() -> Result<()> {
         &serde_json::json!([1, 2, 3]),
         Some((&reg, id)),
     ));
+    // A map is taken as its values.
+    refused(to_bytes_with_info(
+        &mut out,
+        &serde_json::json!({ "a": 1, "b": 2, "c": 3 }),
+        Some((&reg, id)),
+    ));
     out.clear();
     to_bytes_with_info(&mut out, &serde_json::json!([1, 2]), Some((&reg, id)))?;
     assert_eq!(out, (1u16, 2u32).encode());
