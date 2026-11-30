@@ -979,7 +979,27 @@ fn a_sequence_longer_than_its_data_is_not_serialized() {
     crate::compact_encode(HUGE, &mut data);
     data.extend_from_slice(&[1, 2]);
     assert!(serde_json::to_value(Value::new(&data, 1, &reg)).is_err());
+
+    // Elements that differ in length take a byte or more each.
+    let (id, reg) = register(&alloc::vec![alloc::string::String::new()]);
+    let mut data = alloc::vec![];
+    crate::compact_encode(HUGE, &mut data);
+    data.extend_from_slice(&[0, 0, 0]);
+    assert!(serde_json::to_value(Value::new(&data, id, &reg)).is_err());
+
+    // So do elements made of a few types.
+    #[derive(Encode, TypeInfo)]
+    struct Account([u8; 32]);
+    let (id, reg) = register(&alloc::vec![(Account([0; 32]), 1u128)]);
+    let mut data = alloc::vec![];
+    crate::compact_encode(HUGE, &mut data);
+    data.extend_from_slice(&[0; 48]);
+    assert!(serde_json::to_value(Value::new(&data, id, &reg)).is_err());
+
     // Keys that take no bytes do not make room for the values.
+    let mut data = alloc::vec![];
+    crate::compact_encode(HUGE, &mut data);
+    data.extend_from_slice(&[1, 2]);
     let reg = Registry::new(alloc::vec![
         TypeDefOwned::U8,
         TypeDefOwned::Tuple(alloc::vec![]),
@@ -1039,10 +1059,19 @@ fn elements_that_take_no_bytes_are_as_many_as_the_length_says() {
     assert_eq!(json.as_array().unwrap().len(), 3);
     let json = serde_json::to_value(Value::new(&[2 << 2, 1, 2], 43, &reg)).unwrap();
     assert_eq!(json.as_object().unwrap().len(), 2);
+
+    // And however many types it is made of, more than are looked at.
+    let reg = Registry::new(alloc::vec![
+        TypeDefOwned::StructUnit,
+        TypeDefOwned::Tuple(alloc::vec![0; 300]),
+        TypeDefOwned::Sequence(1),
+    ]);
+    let json = serde_json::to_value(Value::new(&[3 << 2], 2, &reg)).unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 3);
 }
 
 #[test]
-fn a_type_that_holds_another_many_times_is_looked_at_once() {
+fn a_type_that_holds_another_many_times_is_not_looked_at_in_full() {
     // Fifteen tuples, each of four of the next: a thousand million integers.
     let mut types: alloc::vec::Vec<_> = (1..=15)
         .map(|next| TypeDefOwned::Tuple(alloc::vec![next; 4]))
