@@ -64,8 +64,9 @@
 - `Error` gained `RuntimeUpgrade` and `GenesisMismatch` variants.
 - A transaction the chain refuses before including it fails with
   `Error::TransactionInvalid`; it was `OperationFailed("tx invalid: …")`.
-  The variant has the node's words and, when the runtime refuses the
-  transaction at the finalized block, the `ValidityError` it answers.
+  The variant has the node's words and the `ValidityError` the runtime
+  answers when asked again, at the best block the client knows of or else
+  the finalized one, if it refuses the transaction there.
 - `scales` `RawPallet` gained an `errors_ty` field; filtered metadata keeps
   pallet error types so dispatch errors can be decoded.
 - The minimum supported Rust version is now 1.91, because `smoldot-light` 4.0

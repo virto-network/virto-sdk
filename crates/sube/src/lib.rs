@@ -475,9 +475,15 @@ pub enum Error {
         /// The node's words, which differ between nodes: for a person to
         /// read, not to match on.
         reason: String,
-        /// Why the runtime refuses it at the finalized block. `None` when
-        /// the runtime could not be asked or does not refuse it there, as
-        /// when another transaction replaced this one.
+        /// What the runtime answers when it is asked to validate the
+        /// transaction again, at the best block this client knows of, or
+        /// at the finalized one when that block cannot be asked.
+        ///
+        /// It is a second opinion, not the node's cause: the node validated
+        /// at its own best block, and a block that arrived in between can
+        /// change the answer. `None` when the runtime could not be asked,
+        /// does not refuse the transaction there, or answers an error this
+        /// version does not know.
         validity: Option<ValidityError>,
     },
 }

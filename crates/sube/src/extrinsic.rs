@@ -571,6 +571,10 @@ where
 
 /// `Utility.batch_all` of `calls`: the chain applies all of them, in order,
 /// or none. The batch is one call, so it is signed and paid for once.
+///
+/// What goes in a batch is the runtime's to say: an empty one is included
+/// and pays its fee, and a `batch_all` inside another fails for a signed
+/// origin.
 pub fn prepare_batch_all(meta: &Metadata, calls: &[PreparedCall]) -> Result<PreparedCall> {
     const PALLET: &str = "Utility";
     const CALL: &str = "batch_all";
