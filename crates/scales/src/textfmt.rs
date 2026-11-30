@@ -1,6 +1,6 @@
 use crate::error::Error;
 use crate::registry::*;
-use crate::value::{sequence_size, Cursor, Value};
+use crate::value::{compact_value, sequence_size, Cursor, Value};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
@@ -26,10 +26,9 @@ pub fn from_text(input: &str, registry: &Registry, ty_id: TypeId) -> Result<Vec<
     parser.parse_value(ty_id, &mut out)?;
     if parser.pos != parser.input.len() {
         let trailing = &input[parser.pos..];
-        let truncated = if trailing.len() > 40 {
-            alloc::format!("{}...", &trailing[..40])
-        } else {
-            alloc::string::String::from(trailing)
+        let truncated = match trailing.char_indices().nth(40) {
+            Some((end, _)) => alloc::format!("{}...", &trailing[..end]),
+            None => alloc::string::String::from(trailing),
         };
         return Err(Error::BadInput(alloc::format!(
             "unexpected trailing input: '{truncated}'"
@@ -93,7 +92,7 @@ fn fmt_value(value: &Value<'_>, out: &mut impl Write, depth: usize) -> Result<()
             write_hex(bytes, out)?;
         }
         TypeDef::Compact(_) => {
-            let (val, _) = sequence_size(data)?;
+            let val = compact_value(data)?;
             write!(out, "{val}")?;
         }
         TypeDef::Tuple(tys) => {

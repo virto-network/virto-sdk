@@ -561,6 +561,182 @@ fn json_compact_u32() -> Result<()> {
     Ok(())
 }
 
+/// Every unsigned and signed Rust width, serialized with `ty`'s type.
+fn each_width<T: TypeInfo + 'static>(ty: &T, value: i8) -> Vec<Result<Vec<u8>>> {
+    let (id, reg) = register(ty);
+    let info = Some((&reg, id));
+    let mut out = vec![
+        to_vec_with_info(&value, info),
+        to_vec_with_info(&i16::from(value), info),
+        to_vec_with_info(&i32::from(value), info),
+        to_vec_with_info(&i64::from(value), info),
+        to_vec_with_info(&i128::from(value), info),
+    ];
+    if let Ok(value) = u8::try_from(value) {
+        out.extend([
+            to_vec_with_info(&value, info),
+            to_vec_with_info(&u16::from(value), info),
+            to_vec_with_info(&u32::from(value), info),
+            to_vec_with_info(&u64::from(value), info),
+            to_vec_with_info(&u128::from(value), info),
+        ]);
+    }
+    out
+}
+
+#[test]
+fn an_integer_is_written_at_the_width_of_its_type() {
+    #[derive(Encode, TypeInfo)]
+    struct Balance(u128);
+
+    fn all_are<T: TypeInfo + Encode + 'static>(ty: T, value: i8) {
+        for written in each_width(&ty, value) {
+            assert_eq!(written.unwrap(), ty.encode());
+        }
+    }
+    all_are(7u8, 7);
+    all_are(7u16, 7);
+    all_are(7u32, 7);
+    all_are(7u64, 7);
+    all_are(7u128, 7);
+    all_are(Balance(7), 7);
+    all_are(Some(7u128), 7);
+    all_are(codec::Compact(7u32), 7);
+    all_are(codec::Compact(7u128), 7);
+    for value in [7, -7] {
+        all_are(value, value);
+        all_are(i16::from(value), value);
+        all_are(i32::from(value), value);
+        all_are(i64::from(value), value);
+        all_are(i128::from(value), value);
+        all_are(Some(value), value);
+    }
+}
+
+#[test]
+fn an_integer_behind_a_newtype_is_written_at_its_width() {
+    #[derive(Encode, TypeInfo)]
+    struct Balance(u128);
+    #[derive(Encode, TypeInfo)]
+    struct Height(#[codec(compact)] u32);
+    #[derive(Encode, TypeInfo)]
+    enum Fee {
+        #[allow(dead_code)]
+        Free,
+        Paid(Balance),
+    }
+    #[derive(Encode, TypeInfo)]
+    struct Account {
+        free: Balance,
+        at: Height,
+    }
+
+    fn written<T: TypeInfo + 'static, V: Serialize>(ty: &T, value: &V) -> Vec<u8> {
+        let (id, reg) = register(ty);
+        to_vec_with_info(value, Some((&reg, id))).unwrap()
+    }
+    // A number of several bytes, given narrower than its type.
+    const N: u32 = 0x0102_0304;
+    let balance = || Balance(N.into());
+
+    assert_eq!(written(&u64::from(N), &N), u64::from(N).encode());
+    assert_eq!(written(&u128::from(N), &N), u128::from(N).encode());
+    assert_eq!(written(&codec::Compact(N), &N), codec::Compact(N).encode());
+    assert_eq!(written(&balance(), &N), balance().encode());
+    assert_eq!(written(&Some(balance()), &N), Some(balance()).encode());
+    assert_eq!(
+        written(&vec![balance()], &vec![N]),
+        vec![balance()].encode()
+    );
+    // A tuple and an array take a sequence, as JSON gives them.
+    assert_eq!(
+        written(&(balance(), 1u8), &serde_json::json!([N, 1])),
+        (balance(), 1u8).encode()
+    );
+    assert_eq!(written(&[balance()], &vec![N]), [balance()].encode());
+    // Bytes are a sequence of integers like any other.
+    assert_eq!(written(&vec![0u8], &vec![1u16, 2]), vec![1u8, 2].encode());
+    // A unit variant is given as its index, which an integer type takes
+    // at its own width.
+    #[derive(Serialize)]
+    enum Unit {
+        #[allow(dead_code)]
+        A,
+        B,
+    }
+    assert_eq!(written(&0u32, &Unit::B), 1u32.encode());
+    assert_eq!(written(&codec::Compact(0u32), &Unit::B), [4]);
+    assert_eq!(
+        written(&Fee::Paid(balance()), &BTreeMap::from([("Paid", N)])),
+        Fee::Paid(balance()).encode()
+    );
+    let account = Account {
+        free: balance(),
+        at: Height(N),
+    };
+    assert_eq!(
+        written(&account, &BTreeMap::from([("free", N), ("at", N)])),
+        account.encode()
+    );
+}
+
+#[test]
+fn an_integer_that_does_not_fit_its_type_is_refused() {
+    /// A compact integer described as a struct of one named field.
+    #[derive(Encode, codec::CompactAs, TypeInfo)]
+    struct Named {
+        value: u32,
+    }
+    fn refused<T: TypeInfo + 'static, V: Serialize>(ty: T, value: V) -> bool {
+        let (id, reg) = register(&ty);
+        matches!(
+            to_vec_with_info(&value, Some((&reg, id))),
+            Err(crate::Error::BadInput(_))
+        )
+    }
+    assert!(refused(0u8, 256u16));
+    assert!(refused(0u16, 65_536u32));
+    assert!(refused(0u32, u64::MAX));
+    assert!(refused(0u64, u128::from(u64::MAX) + 1));
+    assert!(refused(0i8, 128u8));
+    assert!(refused(0i8, -129i16));
+    assert!(refused(0i64, u64::MAX));
+    assert!(refused(0i128, u128::MAX));
+    assert!(refused(codec::Compact(0u32), u64::MAX));
+    assert!(refused(codec::Compact(Named { value: 0 }), u64::MAX));
+    assert!(!refused(codec::Compact(Named { value: 0 }), u32::MAX));
+    // So is each element of a sequence, bytes included.
+    assert!(refused(vec![0u8], vec![256u16]));
+    assert!(refused(vec![0u8], vec![-1i8]));
+    assert!(refused([0i8; 2], vec![0x80u8, 1]));
+    // A negative number is no unsigned integer.
+    assert!(refused(0u8, -1i8));
+    assert!(refused(0u128, -1i64));
+    assert!(refused(codec::Compact(0u128), -1i32));
+    // The limits fit.
+    assert!(!refused(0u8, 255u64));
+    assert!(!refused(0i8, -128i64));
+    assert!(!refused(0i64, i64::MAX as u64));
+    assert!(!refused(0u128, u128::MAX));
+    assert!(!refused(0i128, i128::MIN));
+    assert!(!refused(codec::Compact(0u32), u32::MAX));
+}
+
+#[test]
+fn without_a_type_an_integer_keeps_its_width() -> Result<()> {
+    assert_eq!(to_vec(&7u8)?, 7u8.encode());
+    assert_eq!(to_vec(&7u16)?, 7u16.encode());
+    assert_eq!(to_vec(&7u32)?, 7u32.encode());
+    assert_eq!(to_vec(&7u64)?, 7u64.encode());
+    assert_eq!(to_vec(&u128::MAX)?, u128::MAX.encode());
+    assert_eq!(to_vec(&-7i8)?, (-7i8).encode());
+    assert_eq!(to_vec(&-7i16)?, (-7i16).encode());
+    assert_eq!(to_vec(&-7i32)?, (-7i32).encode());
+    assert_eq!(to_vec(&-7i64)?, (-7i64).encode());
+    assert_eq!(to_vec(&i128::MIN)?, i128::MIN.encode());
+    Ok(())
+}
+
 // --- Option handling ---
 
 #[test]
@@ -970,5 +1146,63 @@ fn null_options_are_none() -> Result<()> {
     let mut out = Vec::<u8>::new();
     to_bytes_with_info(&mut out, &json, Some((&reg, id)))?;
     assert_eq!(out, call.encode());
+    Ok(())
+}
+
+#[test]
+fn more_values_than_a_tuple_has_fields_are_refused() -> Result<()> {
+    #[derive(TypeInfo)]
+    #[allow(dead_code)]
+    struct Pair(u16, u32);
+    #[derive(TypeInfo)]
+    #[allow(dead_code)]
+    enum Choice {
+        Two(u8, u8),
+    }
+
+    let refused = |result: Result<()>| {
+        let error = result.unwrap_err();
+        assert!(
+            matches!(&error, crate::Error::BadInput(reason) if reason.contains("more values")),
+            "{error}"
+        );
+    };
+
+    let (id, reg) = register(&(1u16, 2u32));
+    let mut out = alloc::vec![];
+    // Bytes are a sequence of integers: one for each field, and four more.
+    refused(to_bytes_with_info(
+        &mut out,
+        &alloc::vec![1u8, 0, 2, 0, 0, 0],
+        Some((&reg, id)),
+    ));
+    refused(to_bytes_with_info(
+        &mut out,
+        &serde_json::json!([1, 2, 3]),
+        Some((&reg, id)),
+    ));
+    // A map is taken as its values.
+    refused(to_bytes_with_info(
+        &mut out,
+        &serde_json::json!({ "a": 1, "b": 2, "c": 3 }),
+        Some((&reg, id)),
+    ));
+    out.clear();
+    to_bytes_with_info(&mut out, &serde_json::json!([1, 2]), Some((&reg, id)))?;
+    assert_eq!(out, (1u16, 2u32).encode());
+
+    let (id, reg) = register(&Pair(1, 2));
+    refused(to_bytes_with_info(
+        &mut out,
+        &alloc::vec![1u8, 0, 2, 0, 0, 0],
+        Some((&reg, id)),
+    ));
+
+    let (id, reg) = register(&Choice::Two(1, 2));
+    refused(to_bytes_with_info(
+        &mut out,
+        &serde_json::json!({ "Two": [1, 2, 3] }),
+        Some((&reg, id)),
+    ));
     Ok(())
 }

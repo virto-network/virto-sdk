@@ -54,6 +54,9 @@ pub struct ChainHead<R> {
     rpc: R,
     follow_sub_id: String,
     finalized_hash: String,
+    /// The best block the node reported last, empty until it reports one.
+    /// It stays pinned: a block is unpinned once pruned or finalized past.
+    best_hash: String,
     genesis_hash: [u8; 32],
     /// Accumulates storage items for in-progress operations.
     storage_accum: BTreeMap<String, Vec<StorageItem>>,
@@ -436,6 +439,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
             rpc,
             follow_sub_id,
             finalized_hash: String::new(),
+            best_hash: String::new(),
             genesis_hash,
             storage_accum: BTreeMap::new(),
             pending_unpin: Vec::new(),
@@ -648,6 +652,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
                 });
             }
             FollowEvent::BestBlockChanged { best_block_hash } => {
+                self.best_hash = best_block_hash.into();
                 self.event_queue.push_back(ChainEvent::BestBlock {
                     hash: best_block_hash.into(),
                 });
@@ -691,6 +696,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
                 .await
                 .map_err(|e| crate::Error::Node(format!("refollow failed: {e}")))?;
             self.finalized_hash.clear();
+            self.best_hash.clear();
             self.pending_unpin.clear();
             self.wait_initialized().await?;
             self.flush_unpins().await;
@@ -719,6 +725,8 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
 
             match event {
                 FollowEvent::Stop => {
+                    // The next operation follows the chain again.
+                    self.needs_refollow = true;
                     return Err(crate::Error::SubscriptionClosed);
                 }
                 FollowEvent::OperationStorageItems {
@@ -1137,6 +1145,41 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
         decode_storage_items(&keys, &items)
     }
 
+    /// Why the runtime refuses `ext`, if it does and can be asked: at the
+    /// best block, which is where a node validates what it is sent, or at
+    /// the finalized one when the best block is unknown or cannot be asked.
+    async fn validity_error(&mut self, ext: &[u8]) -> Option<crate::ValidityError> {
+        let finalized = self.prepare_operation().await.ok()?;
+        let best = self.best_hash.clone();
+        let mut output = None;
+        if !best.is_empty() && best != finalized {
+            output = self.validate_at(&best, ext).await;
+        }
+        if output.is_none() {
+            output = self.validate_at(&finalized, ext).await;
+        }
+        match output?.split_first() {
+            Some((1, error)) => crate::ValidityError::decode(error),
+            _ => None,
+        }
+    }
+
+    /// What `TaggedTransactionQueue_validate_transaction` answers for `ext`
+    /// at the block `at`, if it can be asked there.
+    async fn validate_at(&mut self, at: &str, ext: &[u8]) -> Option<Vec<u8>> {
+        // validate_transaction(TransactionSource::External, extrinsic, at)
+        let mut input = vec![2u8];
+        input.extend_from_slice(ext);
+        input.extend(hex::decode(at.trim_start_matches("0x")).ok()?);
+        self.runtime_call_with_hash(
+            at,
+            "TaggedTransactionQueue_validate_transaction",
+            &to_hex(&input),
+        )
+        .await
+        .ok()
+    }
+
     async fn watch_transaction(
         &mut self,
         ext: &[u8],
@@ -1183,9 +1226,10 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
                         return Ok(receipt);
                     }
                     TxEvent::Invalid { error } => {
-                        return Err(crate::Error::OperationFailed(format!(
-                            "tx invalid: {error}"
-                        )));
+                        return Err(crate::Error::TransactionInvalid {
+                            reason: error.into(),
+                            validity: None,
+                        });
                     }
                     TxEvent::Dropped { error } => {
                         return Err(crate::Error::OperationFailed(format!(
@@ -1347,7 +1391,13 @@ impl<R: Rpc + RpcSubscription> crate::Backend for ChainHead<R> {
         wait_for: crate::WaitFor,
         metadata: &Metadata,
     ) -> crate::Result<crate::TransactionReceipt> {
-        let mut receipt = self.watch_transaction(ext, wait_for).await?;
+        let mut receipt = match self.watch_transaction(ext, wait_for).await {
+            Err(crate::Error::TransactionInvalid { reason, .. }) => {
+                let validity = self.validity_error(ext).await;
+                return Err(crate::Error::TransactionInvalid { reason, validity });
+            }
+            watched => watched?,
+        };
         let Some(block_hash) = receipt
             .finalized_block_hash
             .clone()
@@ -1971,5 +2021,175 @@ mod transaction_watch_tests {
             property_value(properties, "tokenDecimals").map(|value| parse_unsigned_values(&value)),
             Some(vec![12, 6])
         );
+    }
+}
+
+#[cfg(test)]
+mod validity_tests {
+    use super::*;
+    use crate::{InvalidTransaction, ValidityError};
+
+    /// A node that answers `validate_transaction` by the block it is asked
+    /// at, and refuses the call at a block it has no answer for.
+    #[derive(Default)]
+    struct Node {
+        events: VecDeque<(String, String)>,
+        answers: Vec<(String, &'static str)>,
+        asked: Vec<String>,
+    }
+
+    impl Rpc for Node {
+        async fn rpc(&mut self, method: &str, params: &str) -> crate::rpc::RpcResult<String> {
+            match method {
+                "chainSpec_v1_genesisHash" => Ok(format!("\"0x{}\"", "00".repeat(32))),
+                "chainHead_v1_call" => {
+                    let asked = |block: &str| params.contains(&format!("\"{block}\",\"Tagged"));
+                    let block = [best(), finalized()].into_iter().find(|b| asked(b));
+                    let block = block.expect("a block of this chain");
+                    self.asked.push(block.clone());
+                    let answer = self.answers.iter().find(|(at, _)| *at == block);
+                    let Some((_, output)) = answer else {
+                        return Err(crate::rpc::JsonRpcError::new(-32801, "not pinned"));
+                    };
+                    let event = match *output {
+                        STOP => r#"{"event":"stop"}"#.into(),
+                        output => format!(
+                            r#"{{"event":"operationCallDone","operationId":"op","output":"{output}"}}"#
+                        ),
+                    };
+                    self.events.push_back(("follow".into(), event));
+                    Ok(r#"{"result":"started","operationId":"op"}"#.into())
+                }
+                _ => Ok("null".into()),
+            }
+        }
+    }
+
+    impl RpcSubscription for Node {
+        async fn subscribe(&mut self, method: &str, _: &str) -> crate::rpc::RpcResult<String> {
+            Ok(if method == "chainHead_v1_follow" {
+                "follow".into()
+            } else {
+                "tx".into()
+            })
+        }
+        async fn next_event(&mut self) -> Option<(String, String)> {
+            self.events.pop_front()
+        }
+        fn try_next_event(&mut self) -> Option<(String, String)> {
+            self.events.pop_front()
+        }
+        async fn unsubscribe(&mut self, _: &str, _: &str) -> crate::rpc::RpcResult<()> {
+            Ok(())
+        }
+    }
+
+    fn finalized() -> String {
+        format!("0x{}", "0f".repeat(32))
+    }
+    fn best() -> String {
+        format!("0x{}", "0b".repeat(32))
+    }
+    const STALE: &str = "0x010003";
+    const PAYMENT: &str = "0x010001";
+    // `Ok(ValidTransaction)`: no priority, tags or longevity, propagated.
+    const VALID: &str = "0x0000000000000000000000000000000000000001";
+    /// Not an answer: the node stops the subscription instead.
+    const STOP: &str = "stop";
+
+    #[test]
+    fn a_subscription_stopped_during_an_operation_is_followed_again() {
+        smol::block_on(async {
+            let mut node = Node {
+                answers: vec![(finalized(), STOP)],
+                ..Node::default()
+            };
+            node.events.push_back((
+                "follow".into(),
+                format!(
+                    r#"{{"event":"initialized","finalizedBlockHashes":["{}"]}}"#,
+                    finalized()
+                ),
+            ));
+            let mut session = ChainHead::new(node).await.expect("follows");
+            let call = session
+                .runtime_call_with_hash(&finalized(), "TaggedTransactionQueue_x", "0x")
+                .await;
+            assert!(
+                matches!(call, Err(crate::Error::SubscriptionClosed)),
+                "{call:?}"
+            );
+            assert!(session.needs_refollow);
+        });
+    }
+
+    /// What `submit` learns about a transaction the node calls invalid,
+    /// with `best` as the best block if one was reported, and the blocks
+    /// the runtime was asked at.
+    fn refused(
+        best_block: Option<String>,
+        answers: &[(String, &'static str)],
+    ) -> (Option<ValidityError>, Vec<String>) {
+        smol::block_on(async {
+            let mut node = Node {
+                answers: answers.to_vec(),
+                ..Node::default()
+            };
+            let follow = |event: String| ("follow".to_string(), event);
+            node.events.push_back(follow(format!(
+                r#"{{"event":"initialized","finalizedBlockHashes":["{}"]}}"#,
+                finalized()
+            )));
+            let mut session = ChainHead::new(node).await.expect("follows");
+            if let Some(best) = best_block {
+                session.rpc.events.push_back(follow(format!(
+                    r#"{{"event":"bestBlockChanged","bestBlockHash":"{best}"}}"#
+                )));
+            }
+            session.rpc.events.push_back((
+                "tx".into(),
+                r#"{"event":"invalid","error":"Invalid transaction: Transaction is outdated"}"#
+                    .into(),
+            ));
+            let watched = session
+                .watch_transaction(&[1, 2, 3], crate::WaitFor::BestBlock)
+                .await;
+            assert!(
+                matches!(
+                    watched,
+                    Err(crate::Error::TransactionInvalid { validity: None, .. })
+                ),
+                "{watched:?}"
+            );
+            let validity = session.validity_error(&[1, 2, 3]).await;
+            (validity, session.rpc.asked.clone())
+        })
+    }
+
+    #[test]
+    fn the_runtime_is_asked_at_the_best_block_where_the_node_validates() {
+        let stale = Some(ValidityError::Invalid(InvalidTransaction::Stale));
+        let payment = Some(ValidityError::Invalid(InvalidTransaction::Payment));
+        let both = [(best(), STALE), (finalized(), PAYMENT)];
+
+        // The finalized block is older and would name another cause.
+        assert_eq!(refused(Some(best()), &both), (stale, vec![best()]));
+        // What is valid at the best block is not asked about further back.
+        let valid = [(best(), VALID), (finalized(), PAYMENT)];
+        assert_eq!(refused(Some(best()), &valid), (None, vec![best()]));
+        // A best block that cannot be asked, or none reported yet, leaves
+        // the finalized one.
+        let unpinned = [(finalized(), PAYMENT)];
+        assert_eq!(
+            refused(Some(best()), &unpinned),
+            (payment, vec![best(), finalized()])
+        );
+        assert_eq!(refused(None, &both), (payment, vec![finalized()]));
+        assert_eq!(
+            refused(Some(finalized()), &both),
+            (payment, vec![finalized()])
+        );
+        // No answer anywhere is no reason.
+        assert_eq!(refused(None, &[]), (None, vec![finalized()]));
     }
 }

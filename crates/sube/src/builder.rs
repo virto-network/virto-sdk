@@ -218,6 +218,12 @@ impl<B: Backend> Sube<B> {
         crate::extrinsic::prepare_call(&self.metadata, path.trim_matches('/'), body)
     }
 
+    /// One call that applies `calls` in order, all of them or none
+    /// (`Utility.batch_all`). Local, like [`Sube::prepare_call`].
+    pub fn prepare_batch_all(&self, calls: &[PreparedCall]) -> SubeResult<PreparedCall> {
+        crate::extrinsic::prepare_batch_all(&self.metadata, calls)
+    }
+
     /// Sign and fully encode a prepared call. This may read chain context and
     /// the nonce, but never submits the transaction.
     pub async fn build_transaction(
@@ -582,6 +588,14 @@ impl Sube {
             #[allow(unreachable_patterns)]
             _ => None,
         }
+    }
+
+    /// Development operations on the fork behind this handle: a funded
+    /// account, the passing of time. `None` on other backends.
+    #[cfg(feature = "fork")]
+    pub fn dev(&self) -> Option<crate::dev::Dev<'_>> {
+        self.fork()
+            .map(|fork| crate::dev::Dev::new(fork, &self.metadata))
     }
 
     /// Re-establish the backend connection using the stored URL. On a fork,

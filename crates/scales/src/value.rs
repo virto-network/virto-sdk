@@ -17,49 +17,40 @@ pub(crate) fn ty_size(registry: &Registry, data: &[u8], ty: TypeId) -> Result<us
         TypeDef::U128 | TypeDef::I128 => Ok(16),
         TypeDef::Str | TypeDef::Bytes => {
             let (l, p) = sequence_size(data)?;
-            Ok(l + p)
+            l.checked_add(p).ok_or(Error::Eof)
         }
         TypeDef::StructUnit => Ok(0),
         TypeDef::StructNewType(inner) => ty_size(registry, data, inner),
-        TypeDef::Struct(fields) => fields.iter().try_fold(0usize, |c, f| {
-            Ok(c + ty_size(registry, data.get(c..).ok_or(Error::Eof)?, f.ty)?)
-        }),
-        TypeDef::StructTuple(tys) | TypeDef::Tuple(tys) => tys.iter().try_fold(0usize, |c, ty| {
-            Ok(c + ty_size(registry, data.get(c..).ok_or(Error::Eof)?, *ty)?)
-        }),
+        TypeDef::Struct(fields) => fields
+            .iter()
+            .try_fold(0, |at, f| end_of(registry, data, at, f.ty)),
+        TypeDef::StructTuple(tys) | TypeDef::Tuple(tys) => tys
+            .iter()
+            .try_fold(0, |at, ty| end_of(registry, data, at, *ty)),
         TypeDef::Variant(vdef) => {
             let &idx = data.first().ok_or(Error::Eof)?;
             let var = vdef.variant(idx)?;
             match var.fields() {
                 Fields::Unit => Ok(1),
-                Fields::NewType(ty) => {
-                    Ok(1 + ty_size(registry, data.get(1..).ok_or(Error::Eof)?, ty)?)
-                }
-                Fields::Tuple(tys) => tys.iter().try_fold(1usize, |c, ty| {
-                    Ok(c + ty_size(registry, data.get(c..).ok_or(Error::Eof)?, *ty)?)
-                }),
-                Fields::Struct(fields) => fields.iter().try_fold(1usize, |c, f| {
-                    Ok(c + ty_size(registry, data.get(c..).ok_or(Error::Eof)?, f.ty)?)
-                }),
+                Fields::NewType(ty) => end_of(registry, data, 1, ty),
+                Fields::Tuple(tys) => tys
+                    .iter()
+                    .try_fold(1, |at, ty| end_of(registry, data, at, *ty)),
+                Fields::Struct(fields) => fields
+                    .iter()
+                    .try_fold(1, |at, f| end_of(registry, data, at, f.ty)),
             }
         }
         TypeDef::Sequence(ty_id) => {
             let (len, prefix_size) = sequence_size(data)?;
-            (0..len).try_fold(prefix_size, |c, _| {
-                Ok(c + ty_size(registry, data.get(c..).ok_or(Error::Eof)?, ty_id)?)
-            })
+            (0..len).try_fold(prefix_size, |at, _| end_of(registry, data, at, ty_id))
         }
-        TypeDef::Array(ty_id, len) => {
-            let element_size = ty_size(registry, data, ty_id)?;
-            element_size.checked_mul(len as usize).ok_or(Error::Eof)
-        }
+        TypeDef::Array(ty_id, len) => array_size(registry, data, ty_id, len),
         TypeDef::Map(ty_k, ty_v) => {
             let (len, prefix_size) = sequence_size(data)?;
-            (0..len).try_fold(prefix_size, |c, _| {
-                let d = data.get(c..).ok_or(Error::Eof)?;
-                let k = ty_size(registry, d, ty_k)?;
-                let v = ty_size(registry, d.get(k..).ok_or(Error::Eof)?, ty_v)?;
-                Ok(c + k + v)
+            (0..len).try_fold(prefix_size, |at, _| {
+                let value = end_of(registry, data, at, ty_k)?;
+                end_of(registry, data, value, ty_v)
             })
         }
         TypeDef::Compact(_) => compact_size(data),
@@ -67,6 +58,94 @@ pub(crate) fn ty_size(registry: &Registry, data: &[u8], ty: TypeId) -> Result<us
             let (bit_len, prefix_size) = sequence_size(data)?;
             Ok(prefix_size + bit_len.div_ceil(8))
         }
+    }
+}
+
+/// Where the value of type `ty` that starts at `at` ends.
+fn end_of(registry: &Registry, data: &[u8], at: usize, ty: TypeId) -> Result<usize, Error> {
+    let size = ty_size(registry, data.get(at..).ok_or(Error::Eof)?, ty)?;
+    at.checked_add(size).ok_or(Error::Eof)
+}
+
+/// The size of the first `len` elements of an array of `ty`. Each element is
+/// measured, since two values of one type can differ in length, unless the
+/// type alone decides it.
+fn array_size(registry: &Registry, data: &[u8], ty: TypeId, len: u32) -> Result<usize, Error> {
+    match fixed_size(registry, ty, &mut { TYPES_LOOKED_AT }) {
+        Some(size) => size.checked_mul(len as usize).ok_or(Error::Eof),
+        None => (0..len).try_fold(0, |at, _| end_of(registry, data, at, ty)),
+    }
+}
+
+/// How many types [`fixed_size`] and [`least_size`] look at before giving up.
+const TYPES_LOOKED_AT: u16 = 256;
+
+/// The size every value of `ty` has, when the type alone decides it: an
+/// integer, a `bool`, a `char`, a unit, or a newtype, array, tuple or struct
+/// of such types. It gives up after `budget` types.
+fn fixed_size(registry: &Registry, ty: TypeId, budget: &mut u16) -> Option<usize> {
+    *budget = budget.checked_sub(1)?;
+    match registry.resolve(ty)? {
+        TypeDef::StructNewType(inner) => fixed_size(registry, inner, budget),
+        TypeDef::Array(_, 0) => Some(0),
+        TypeDef::Array(inner, len) => {
+            fixed_size(registry, inner, budget)?.checked_mul(len as usize)
+        }
+        TypeDef::Tuple(tys) | TypeDef::StructTuple(tys) => {
+            tys.iter().try_fold(0usize, |size, ty| {
+                size.checked_add(fixed_size(registry, *ty, budget)?)
+            })
+        }
+        TypeDef::Struct(fields) => fields.iter().try_fold(0usize, |size, f| {
+            size.checked_add(fixed_size(registry, f.ty, budget)?)
+        }),
+        _ => leaf_size(registry, ty),
+    }
+}
+
+/// The fewest bytes a value of `ty` takes, and zero when it cannot tell.
+fn least_size(registry: &Registry, ty: TypeId, budget: &mut u16) -> usize {
+    let Some(left) = budget.checked_sub(1) else {
+        return 0;
+    };
+    *budget = left;
+    match registry.resolve(ty) {
+        None | Some(TypeDef::Array(_, 0)) => 0,
+        Some(TypeDef::StructNewType(inner)) => least_size(registry, inner, budget),
+        Some(TypeDef::Array(inner, len)) => {
+            least_size(registry, inner, budget).saturating_mul(len as usize)
+        }
+        Some(TypeDef::Tuple(tys) | TypeDef::StructTuple(tys)) => {
+            tys.iter().fold(0usize, |size, ty| {
+                size.saturating_add(least_size(registry, *ty, budget))
+            })
+        }
+        Some(TypeDef::Struct(fields)) => fields.iter().fold(0usize, |size, f| {
+            size.saturating_add(least_size(registry, f.ty, budget))
+        }),
+        // A length, a variant's index or a compact integer: a byte or more.
+        Some(_) => leaf_size(registry, ty).unwrap_or(1),
+    }
+}
+
+/// The size of a type that holds no other and is always as long.
+fn leaf_size(registry: &Registry, ty: TypeId) -> Option<usize> {
+    use TypeDef::*;
+    matches!(
+        registry.resolve(ty)?,
+        U8 | U16 | U32 | U64 | U128 | I8 | I16 | I32 | I64 | I128 | Bool | Char | StructUnit
+    )
+    .then(|| ty_size(registry, &[], ty).ok())?
+}
+
+/// Refuse a sequence of `len` elements of `ty` that `data` cannot hold, when
+/// an element is known to take a byte or more. The length goes to a
+/// serializer before the elements, and one may reserve memory for it.
+fn fits(registry: &Registry, data: &[u8], ty: TypeId, len: usize) -> Result<(), Error> {
+    match least_size(registry, ty, &mut { TYPES_LOOKED_AT }) {
+        0 => Ok(()),
+        least if len > data.len() / least => Err(Error::Eof),
+        _ => Ok(()),
     }
 }
 
@@ -95,9 +174,14 @@ impl<'a> Value<'a> {
         self.registry.resolve(self.ty_id)
     }
 
-    /// Byte length of this value's SCALE encoding.
+    /// Byte length of this value's SCALE encoding. A value whose bytes end
+    /// before its type does has none.
     pub fn size(&self) -> Result<usize, Error> {
-        ty_size(self.registry, self.data, self.ty_id)
+        let size = ty_size(self.registry, self.data, self.ty_id)?;
+        if size > self.data.len() {
+            return Err(Error::Eof);
+        }
+        Ok(size)
     }
 
     fn cursor(&self) -> Cursor<'a> {
@@ -168,6 +252,35 @@ impl<'a> Value<'a> {
         }
         let (len, prefix) = sequence_size(self.data).ok()?;
         str::from_utf8(self.data.get(prefix..prefix + len)?).ok()
+    }
+
+    /// The integer of a `Compact<_>` value, whatever its width.
+    pub fn as_compact(&self) -> Option<u128> {
+        matches!(self.ty()?, TypeDef::Compact(_)).then(|| ())?;
+        compact_value(self.data).ok()
+    }
+
+    /// The bytes of a `Vec<u8>` or a `[u8; N]`, without a length prefix. A
+    /// newtype around one, such as an account id, is read through
+    /// [`inner`](Self::inner) first.
+    pub fn as_bytes(&self) -> Option<&'a [u8]> {
+        let is_u8 = |ty| matches!(self.registry.resolve(ty), Some(TypeDef::U8));
+        match self.ty()? {
+            TypeDef::Bytes => {}
+            TypeDef::Sequence(ty) if is_u8(ty) => {}
+            TypeDef::Array(ty, len) if is_u8(ty) => return self.data.get(..len as usize),
+            _ => return None,
+        }
+        let (len, prefix) = sequence_size(self.data).ok()?;
+        self.data.get(prefix..prefix.checked_add(len)?)
+    }
+
+    /// The value a newtype struct wraps: one layer of it.
+    pub fn inner(&self) -> Option<Value<'a>> {
+        let TypeDef::StructNewType(ty) = self.ty()? else {
+            return None;
+        };
+        Some(Value::new(self.data, ty, self.registry))
     }
 
     // type predicates
@@ -289,10 +402,9 @@ impl<'a> Value<'a> {
         if index >= len {
             return None;
         }
-        let element_size = ty_size(self.registry, self.data, ty_id).ok()?;
-        let start = (index as usize).checked_mul(element_size)?;
-        let end = start.checked_add(element_size)?;
-        (end <= self.data.len()).then(|| Value::new(&self.data[start..end], ty_id, self.registry))
+        let start = array_size(self.registry, self.data, ty_id, index).ok()?;
+        let mut rest = Cursor::new(self.data.get(start..)?, self.registry);
+        rest.next_value(ty_id).ok()
     }
 
     // struct/composite access
@@ -309,33 +421,23 @@ impl<'a> Value<'a> {
             return None;
         };
         let field = fields.iter().nth(index)?;
-        let mut offset = 0;
+        let mut cursor = self.cursor();
         for f in fields.iter().take(index) {
-            offset += ty_size(self.registry, self.data.get(offset..)?, f.ty).ok()?;
+            cursor.next_value(f.ty).ok()?;
         }
-        let size = ty_size(self.registry, self.data.get(offset..)?, field.ty).ok()?;
-        Some(Value::new(
-            &self.data[offset..offset + size],
-            field.ty,
-            self.registry,
-        ))
+        cursor.next_value(field.ty).ok()
     }
 
     pub fn field(&self, name: &str) -> Option<Value<'a>> {
         let TypeDef::Struct(fields) = self.ty()? else {
             return None;
         };
-        let mut offset = 0;
+        let mut cursor = self.cursor();
         for f in fields {
-            let size = ty_size(self.registry, self.data.get(offset..)?, f.ty).ok()?;
+            let value = cursor.next_value(f.ty).ok()?;
             if f.name == name {
-                return Some(Value::new(
-                    &self.data[offset..offset + size],
-                    f.ty,
-                    self.registry,
-                ));
+                return Some(value);
             }
-            offset += size;
         }
         None
     }
@@ -366,16 +468,11 @@ impl<'a> Value<'a> {
             return None;
         };
         let ty_id = *tys.get(index)?;
-        let mut offset = 0;
+        let mut cursor = self.cursor();
         for ty in tys.iter().take(index) {
-            offset += ty_size(self.registry, self.data.get(offset..)?, *ty).ok()?;
+            cursor.next_value(*ty).ok()?;
         }
-        let size = ty_size(self.registry, self.data.get(offset..)?, ty_id).ok()?;
-        Some(Value::new(
-            &self.data[offset..offset + size],
-            ty_id,
-            self.registry,
-        ))
+        cursor.next_value(ty_id).ok()
     }
 
     pub fn tuple_iter(&self) -> Option<TupleIter<'a>> {
@@ -432,16 +529,11 @@ impl<'a> Value<'a> {
             Fields::Struct(fields) => fields.iter().map(|field| field.ty).collect(),
         };
         let ty = *types.get(index)?;
-        let mut offset = 0usize;
+        let mut cursor = Cursor::new(data, self.registry);
         for field_ty in types.iter().take(index) {
-            offset += ty_size(self.registry, data.get(offset..)?, *field_ty).ok()?;
+            cursor.next_value(*field_ty).ok()?;
         }
-        let size = ty_size(self.registry, data.get(offset..)?, ty).ok()?;
-        Some(Value::new(
-            data.get(offset..offset + size)?,
-            ty,
-            self.registry,
-        ))
+        cursor.next_value(ty).ok()
     }
 }
 
@@ -461,7 +553,7 @@ impl<'a> Cursor<'a> {
     /// Decode the next value of type `ty_id`, advancing past its bytes.
     pub fn next_value(&mut self, ty_id: TypeId) -> Result<Value<'a>, Error> {
         let size = ty_size(self.registry, self.data, ty_id)?;
-        let (chunk, rest) = self.data.split_at(size);
+        let (chunk, rest) = self.data.split_at_checked(size).ok_or(Error::Eof)?;
         self.data = rest;
         Ok(Value {
             data: chunk,
@@ -567,6 +659,10 @@ impl Serialize for Value<'_> {
             .registry
             .resolve(self.ty_id)
             .ok_or_else(|| S::Error::custom(Error::TypeNotFound(self.ty_id)))?;
+        // The integers below are read without looking at what is left.
+        if leaf_size(self.registry, self.ty_id).is_some_and(|size| data.len() < size) {
+            return Err(S::Error::custom(Error::Eof));
+        }
 
         match ty {
             TypeDef::Bool => ser.serialize_bool(data.get_u8() != 0),
@@ -581,13 +677,15 @@ impl Serialize for Value<'_> {
             TypeDef::I64 => ser.serialize_i64(data.get_i64_le()),
             TypeDef::I128 => ser.serialize_i128(data.get_i128_le()),
             TypeDef::Compact(_) => {
-                let (v, _) = sequence_size(data).map_err(S::Error::custom)?;
-                ser.serialize_u128(v as u128)
+                ser.serialize_u128(compact_value(data).map_err(S::Error::custom)?)
             }
             TypeDef::Bytes => {
-                let (_, s) = sequence_size(data).map_err(S::Error::custom)?;
+                let (len, s) = sequence_size(data).map_err(S::Error::custom)?;
                 data.advance(s);
-                ser.serialize_bytes(data)
+                let bytes = data
+                    .get(..len)
+                    .ok_or_else(|| S::Error::custom(Error::Eof))?;
+                ser.serialize_bytes(bytes)
             }
             TypeDef::Char => {
                 let code = data.get_u32_le();
@@ -596,15 +694,19 @@ impl Serialize for Value<'_> {
                 ser.serialize_char(c)
             }
             TypeDef::Str => {
-                let (_, s) = sequence_size(data).map_err(S::Error::custom)?;
+                let (len, s) = sequence_size(data).map_err(S::Error::custom)?;
                 data.advance(s);
+                let text = data
+                    .get(..len)
+                    .ok_or_else(|| S::Error::custom(Error::Eof))?;
                 let text =
-                    str::from_utf8(data).map_err(|_| S::Error::custom(Error::InvalidUtf8))?;
+                    str::from_utf8(text).map_err(|_| S::Error::custom(Error::InvalidUtf8))?;
                 ser.serialize_str(text)
             }
             TypeDef::Sequence(ty_id) => {
                 let (len, p_size) = sequence_size(data).map_err(S::Error::custom)?;
                 data.advance(p_size);
+                fits(self.registry, data, ty_id, len).map_err(S::Error::custom)?;
                 let mut cursor = Cursor::new(data, self.registry);
                 let mut seq = ser.serialize_seq(Some(len))?;
                 for _ in 0..len {
@@ -615,6 +717,9 @@ impl Serialize for Value<'_> {
             TypeDef::Map(ty_k, ty_v) => {
                 let (len, p_size) = sequence_size(data).map_err(S::Error::custom)?;
                 data.advance(p_size);
+                // An entry is as long as its key and its value together.
+                fits(self.registry, data, ty_k, len).map_err(S::Error::custom)?;
+                fits(self.registry, data, ty_v, len).map_err(S::Error::custom)?;
                 let mut cursor = Cursor::new(data, self.registry);
                 let mut state = ser.serialize_map(Some(len))?;
                 for _ in 0..len {
@@ -739,7 +844,9 @@ impl Serialize for VariantStructFields<'_, '_> {
         for f in self.1 {
             state.serialize_key(&f.name)?;
             let size = ty_size(self.0.registry, data, f.ty).map_err(S::Error::custom)?;
-            let (chunk, rest) = data.split_at(size);
+            let (chunk, rest) = data
+                .split_at_checked(size)
+                .ok_or_else(|| S::Error::custom(Error::Eof))?;
             data = rest;
             state.serialize_value(&Value::new(chunk, f.ty, self.0.registry))?;
         }
@@ -760,6 +867,24 @@ fn compact_size(data: &[u8]) -> Result<usize, Error> {
         }
         _ => Err(Error::Eof),
     }
+}
+
+/// The integer a compact encoding holds, up to 128 bits. A length goes
+/// through [`sequence_size`], which has no use for more than a `usize`.
+pub(crate) fn compact_value(data: &[u8]) -> Result<u128, Error> {
+    let size = compact_size(data)?;
+    let bytes = data.get(..size).ok_or(Error::Eof)?;
+    let mut wide = [0u8; 16];
+    if size > 4 {
+        // The first byte holds only the count of the bytes that follow.
+        let digits = &bytes[1..];
+        wide.get_mut(..digits.len())
+            .ok_or_else(|| Error::BadInput("compact integer wider than 128 bits".into()))?
+            .copy_from_slice(digits);
+        return Ok(u128::from_le_bytes(wide));
+    }
+    wide[..size].copy_from_slice(bytes);
+    Ok(u128::from_le_bytes(wide) >> 2)
 }
 
 pub(crate) fn sequence_size(data: &[u8]) -> Result<(usize, usize), Error> {
