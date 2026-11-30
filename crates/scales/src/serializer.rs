@@ -164,7 +164,7 @@ where
             Some(TypeDef::Compact(inner)) => {
                 let inner = self
                     .registry
-                    .and_then(|registry| registry.resolve(unwrap_newtype(registry, inner)));
+                    .and_then(|registry| registry.resolve(compact_inner(registry, inner)));
                 let bytes = match inner {
                     Some(TypeDef::U8) => 1,
                     Some(TypeDef::U16) => 2,
@@ -756,6 +756,23 @@ where
 ///
 /// Unwraps every layer: runtime types nest newtypes, e.g. a
 /// `BoundedBTreeSet` around a `BTreeSet` around a sequence.
+/// The integer type of a `Compact<T>`: `T` through its newtypes, also the
+/// ones described as a struct of one named field.
+fn compact_inner(reg: &Registry, mut ty_id: TypeId) -> TypeId {
+    loop {
+        ty_id = unwrap_newtype(reg, ty_id);
+        match reg.resolve(ty_id) {
+            Some(TypeDef::Struct(fields)) if fields.len() == 1 => {
+                let Some(field) = fields.iter().next() else {
+                    return ty_id;
+                };
+                ty_id = field.ty;
+            }
+            _ => return ty_id,
+        }
+    }
+}
+
 fn unwrap_newtype(reg: &Registry, mut ty_id: TypeId) -> TypeId {
     while let TypeDef::StructNewType(inner) = reg.resolve(ty_id).expect("in registry") {
         ty_id = inner;

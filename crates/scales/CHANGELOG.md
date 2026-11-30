@@ -9,7 +9,9 @@
 
 - With type information, an integer that does not fit its type is refused.
   It used to be cut to the type's width, so `256` for a `u8` was written
-  as `0`. A negative number for an unsigned type is refused too.
+  as `0`. A negative number for an unsigned type is refused too. This holds
+  for each element of a sequence: `[256]` for a `Vec<u8>`, or a byte above
+  127 for an `i8`, is refused.
 
 ### Fixed
 

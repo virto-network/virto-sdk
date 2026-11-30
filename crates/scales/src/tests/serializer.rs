@@ -654,6 +654,18 @@ fn an_integer_behind_a_newtype_is_written_at_its_width() {
         (balance(), 1u8).encode()
     );
     assert_eq!(written(&[balance()], &vec![N]), [balance()].encode());
+    // Bytes are a sequence of integers like any other.
+    assert_eq!(written(&vec![0u8], &vec![1u16, 2]), vec![1u8, 2].encode());
+    // A unit variant is given as its index, which an integer type takes
+    // at its own width.
+    #[derive(Serialize)]
+    enum Unit {
+        #[allow(dead_code)]
+        A,
+        B,
+    }
+    assert_eq!(written(&0u32, &Unit::B), 1u32.encode());
+    assert_eq!(written(&codec::Compact(0u32), &Unit::B), [4]);
     assert_eq!(
         written(&Fee::Paid(balance()), &BTreeMap::from([("Paid", N)])),
         Fee::Paid(balance()).encode()
@@ -670,6 +682,11 @@ fn an_integer_behind_a_newtype_is_written_at_its_width() {
 
 #[test]
 fn an_integer_that_does_not_fit_its_type_is_refused() {
+    /// A compact integer described as a struct of one named field.
+    #[derive(Encode, codec::CompactAs, TypeInfo)]
+    struct Named {
+        value: u32,
+    }
     fn refused<T: TypeInfo + 'static, V: Serialize>(ty: T, value: V) -> bool {
         let (id, reg) = register(&ty);
         matches!(
@@ -686,6 +703,12 @@ fn an_integer_that_does_not_fit_its_type_is_refused() {
     assert!(refused(0i64, u64::MAX));
     assert!(refused(0i128, u128::MAX));
     assert!(refused(codec::Compact(0u32), u64::MAX));
+    assert!(refused(codec::Compact(Named { value: 0 }), u64::MAX));
+    assert!(!refused(codec::Compact(Named { value: 0 }), u32::MAX));
+    // So is each element of a sequence, bytes included.
+    assert!(refused(vec![0u8], vec![256u16]));
+    assert!(refused(vec![0u8], vec![-1i8]));
+    assert!(refused([0i8; 2], vec![0x80u8, 1]));
     // A negative number is no unsigned integer.
     assert!(refused(0u8, -1i8));
     assert!(refused(0u128, -1i64));
