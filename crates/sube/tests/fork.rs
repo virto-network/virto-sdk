@@ -19,7 +19,8 @@ use libwallet::{
 use sube::fork::{Diff, Fork, ForkRpc, SharedFork, Snapshot};
 use sube::libwallet::{LibwalletSigner, SignatureScheme};
 use sube::{
-    Backend, ChainEvent, DispatchOutcome, Error, Response, Sube, Text, TransactionOptions, WaitFor,
+    Backend, ChainEvent, DispatchOutcome, Error, InvalidTransaction, Response, Sube, Text,
+    TransactionOptions, ValidityError, WaitFor,
 };
 
 const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
@@ -41,6 +42,17 @@ fn fork() -> SharedFork {
 async fn signer() -> (Signer, [u8; 32]) {
     let mut vault = Substrate::new(Simple::<()>::from_phrase(PHRASE).expect("phrase"));
     let account: DerivedSigner = vault.unlock(None, ()).await.expect("unlock");
+    let id: [u8; 32] = account.public().as_ref().try_into().unwrap();
+    (
+        LibwalletSigner::new(account, id, SignatureScheme::Sr25519),
+        id,
+    )
+}
+
+/// An account that nothing funds.
+async fn other_signer() -> (Signer, [u8; 32]) {
+    let mut vault = Substrate::new(Simple::<()>::from_phrase(PHRASE).expect("phrase"));
+    let account: DerivedSigner = vault.unlock(Some("//other"), ()).await.expect("unlock");
     let id: [u8; 32] = account.public().as_ref().try_into().unwrap();
     (
         LibwalletSigner::new(account, id, SignatureScheme::Sr25519),
@@ -299,7 +311,121 @@ fn failed_dispatch_is_included_and_invalid_is_rejected() {
         .await
         .expect_err("future nonce");
         assert!(err.to_string().contains("Future"), "{err}");
+        // The runtime does not refuse it, so only the node's words say why.
+        assert!(
+            matches!(err, Error::TransactionInvalid { validity: None, .. }),
+            "{err:?}"
+        );
         assert_eq!(fork.borrow().head().number, head);
+    });
+}
+
+#[test]
+#[ignore]
+fn a_refused_transaction_says_why_the_runtime_refuses_it() {
+    smol::block_on(async {
+        let fork = fork();
+        let (signer, me) = signer().await;
+        fund(&fork, &me, 10 * UNIT);
+        let mut sube = Sube::connect_fork(fork.clone()).await.expect("connects");
+        let stale = TransactionOptions::default().nonce(0);
+        transfer(&mut sube, &signer, [0x43; 32], UNIT, stale.clone())
+            .await
+            .expect("included");
+
+        let again = transfer(&mut sube, &signer, [0x43; 32], UNIT, stale)
+            .await
+            .expect_err("the nonce was used");
+        assert!(
+            matches!(
+                again,
+                Error::TransactionInvalid {
+                    validity: Some(ValidityError::Invalid(InvalidTransaction::Stale)),
+                    ..
+                }
+            ),
+            "{again:?}"
+        );
+
+        // An account with nothing cannot pay the fee.
+        let (broke, id) = other_signer().await;
+        assert_eq!(free_balance(&fork, &id), None);
+        let unpaid = transfer(
+            &mut sube,
+            &broke,
+            [0x43; 32],
+            UNIT,
+            TransactionOptions::default(),
+        )
+        .await
+        .expect_err("no funds");
+        assert!(
+            matches!(
+                unpaid,
+                Error::TransactionInvalid {
+                    validity: Some(ValidityError::Invalid(InvalidTransaction::Payment)),
+                    ..
+                }
+            ),
+            "{unpaid:?}"
+        );
+    });
+}
+
+#[test]
+#[ignore]
+fn a_batch_applies_its_calls_in_one_transaction() {
+    smol::block_on(async {
+        let fork = fork();
+        let (signer, me) = signer().await;
+        fund(&fork, &me, 10 * UNIT);
+        let mut sube = Sube::connect_fork(fork.clone()).await.expect("connects");
+        let pay = |sube: &Sube, dest: [u8; 32], value: u128| {
+            let body = format!("(dest:MultiAddress::Id({});value:{value})", hex0x(&dest));
+            sube.prepare_call("balances/transfer_keep_alive", &Text(&body))
+                .unwrap()
+        };
+        let both = sube
+            .prepare_batch_all(&[
+                pay(&sube, [0x44; 32], UNIT),
+                pay(&sube, [0x45; 32], 2 * UNIT),
+            ])
+            .expect("batches");
+        let ext = sube
+            .build_transaction(&both, &signer, TransactionOptions::default())
+            .await
+            .expect("builds");
+        let receipt = sube
+            .submit_transaction(&ext, WaitFor::Finalized)
+            .await
+            .expect("included");
+        assert!(
+            matches!(receipt.dispatch_outcome, DispatchOutcome::Success),
+            "{receipt:?}"
+        );
+        assert_eq!(free_balance(&fork, &[0x44; 32]), Some(UNIT));
+        assert_eq!(free_balance(&fork, &[0x45; 32]), Some(2 * UNIT));
+
+        // One call that cannot apply undoes the other.
+        let short = sube
+            .prepare_batch_all(&[
+                pay(&sube, [0x46; 32], UNIT),
+                pay(&sube, [0x47; 32], 1_000 * UNIT),
+            ])
+            .expect("batches");
+        let ext = sube
+            .build_transaction(&short, &signer, TransactionOptions::default())
+            .await
+            .expect("builds");
+        let receipt = sube
+            .submit_transaction(&ext, WaitFor::Finalized)
+            .await
+            .expect("included");
+        assert!(
+            matches!(receipt.dispatch_outcome, DispatchOutcome::Failed(_)),
+            "{receipt:?}"
+        );
+        assert_eq!(free_balance(&fork, &[0x46; 32]), None);
     });
 }
 

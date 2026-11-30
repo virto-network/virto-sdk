@@ -4,26 +4,32 @@ use scales::to_bytes_with_info;
 
 use crate::hasher::hash;
 
-/// Encode a key value from its text representation into SCALE bytes.
+/// Encode a key from its text into the SCALE bytes of the type `ty_id`.
 ///
-/// Tries `from_text` first (handles complex types like tuples, variants, structs).
-/// Falls back to hex decoding for `0x`-prefixed values, then to serde serialization.
-fn encode_key(key: &str, registry: &scales::Registry, ty_id: TypeId) -> Vec<u8> {
-    // Try the text format first — handles everything including complex types
-    if let Ok(bytes) = scales::from_text(key, registry, ty_id) {
-        return bytes;
-    }
+/// The text format of scales is tried first. Text it does not read is taken
+/// as `0x` hex bytes, or else as a string, and given to the serializer. Text
+/// that neither reads is refused: its key would be one the chain does not
+/// have.
+fn encode_key(key: &str, registry: &scales::Registry, ty_id: TypeId) -> crate::Result<Vec<u8>> {
+    let not_text = match scales::from_text(key, registry, ty_id) {
+        Ok(bytes) => return Ok(bytes),
+        Err(error) => error,
+    };
+    // The text format's reason says the most about what was expected.
+    let refused = || crate::Error::Encode(format!("storage key: {not_text}"));
 
-    // Fallback: hex-prefixed raw bytes or plain string via serde
     let mut out = vec![];
-    if let Some(hex_str) = key.strip_prefix("0x") {
-        if let Ok(value) = hex::decode(hex_str) {
-            let _ = to_bytes_with_info(&mut out, &value, Some((registry, ty_id)));
+    match key.strip_prefix("0x") {
+        Some(hex_str) => {
+            let value = hex::decode(hex_str).map_err(|_| {
+                crate::Error::Encode("storage key: 0x is not followed by hex".into())
+            })?;
+            to_bytes_with_info(&mut out, &value, Some((registry, ty_id)))
         }
-    } else {
-        let _ = to_bytes_with_info(&mut out, &key, Some((registry, ty_id)));
+        None => to_bytes_with_info(&mut out, &key, Some((registry, ty_id))),
     }
-    out
+    .map_err(|_| refused())?;
+    Ok(out)
 }
 
 pub type TypeId = u32;
@@ -440,13 +446,13 @@ fn build_storage_key<T: AsRef<str>>(
                 .enumerate()
                 .map(|(i, type_id)| {
                     let Some(k) = map_keys.get(i) else {
-                        return KeyValue::Empty(type_id);
+                        return Ok(KeyValue::Empty(type_id));
                     };
-                    let out = encode_key(k.as_ref(), registry, type_id);
+                    let out = encode_key(k.as_ref(), registry, type_id)?;
                     let hashed = hash(&hashers[i], &out);
-                    KeyValue::Value((type_id, hashed, out, hashers[i].clone()))
+                    Ok(KeyValue::Value((type_id, hashed, out, hashers[i].clone())))
                 })
-                .collect(),
+                .collect::<crate::Result<_>>()?,
             hashers.to_vec(),
         );
         Ok(storage_key)
@@ -454,7 +460,7 @@ fn build_storage_key<T: AsRef<str>>(
         let mut tuple_bytes = Vec::new();
         for (i, type_id) in type_call_ids.into_iter().enumerate() {
             let k = map_keys.get(i).ok_or(crate::Error::BadInput)?;
-            tuple_bytes.extend(encode_key(k.as_ref(), registry, type_id));
+            tuple_bytes.extend(encode_key(k.as_ref(), registry, type_id)?);
         }
         let hasher = &hashers[0];
         let hashed_value = hash(hasher, &tuple_bytes);
@@ -475,5 +481,132 @@ fn build_storage_key<T: AsRef<str>>(
         Err(crate::Error::Encode(
             "Wrong number of hashers vs map_keys".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    fn kreivo() -> crate::Metadata {
+        crate::Metadata::from_bytes(include_bytes!("../tests/fixtures/kreivo.scale")).unwrap()
+    }
+
+    fn build(
+        meta: &crate::Metadata,
+        pallet: &str,
+        item: &str,
+        keys: &[&str],
+    ) -> crate::Result<StorageKey> {
+        let pallet = meta.pallet_by_name(pallet).unwrap();
+        StorageKey::build_with_registry(&meta.registry, pallet, item, keys)
+    }
+
+    /// The bytes each key was encoded to, before hashing.
+    fn encoded(meta: &crate::Metadata, pallet: &str, item: &str, keys: &[&str]) -> Vec<Vec<u8>> {
+        build(meta, pallet, item, keys)
+            .unwrap()
+            .args
+            .into_iter()
+            .map(|key| match key {
+                KeyValue::Value((_, _, encoded, _)) => encoded,
+                KeyValue::Empty(_) => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// The reason a key is refused for.
+    fn refusal(meta: &crate::Metadata, pallet: &str, item: &str, keys: &[&str]) -> String {
+        match build(meta, pallet, item, keys) {
+            Err(crate::Error::Encode(reason)) => reason,
+            Err(other) => panic!("{pallet}.{item} {keys:?} fails with {other}"),
+            Ok(key) => panic!("{pallet}.{item} {keys:?} is not refused: {key}"),
+        }
+    }
+
+    #[test]
+    fn a_key_is_encoded_as_its_type() {
+        let meta = kreivo();
+        let account = format!("0x{}", "07".repeat(32));
+        assert_eq!(
+            encoded(&meta, "System", "Account", &[&account]),
+            [vec![7; 32]]
+        );
+        assert_eq!(
+            encoded(&meta, "System", "BlockHash", &["7"]),
+            [vec![7, 0, 0, 0]]
+        );
+        // Hex is the bytes of the value when the text format does not read
+        // it: here an XCM location, a variant with an array of variants.
+        assert_eq!(
+            encoded(&meta, "System", "BlockHash", &["0x07000000"]),
+            [vec![7, 0, 0, 0]]
+        );
+        assert_eq!(
+            encoded(
+                &meta,
+                "PolkadotXcm",
+                "AuthorizedAliases",
+                &["0x04010200a10f0432"]
+            ),
+            [vec![4, 1, 2, 0, 0xa1, 0x0f, 4, 0x32]]
+        );
+    }
+
+    #[test]
+    fn keys_under_one_hasher_are_encoded_together() {
+        let meta = kreivo();
+        assert_eq!(
+            encoded(&meta, "Scheduler", "Retries", &["1", "2"]),
+            [vec![1, 0, 0, 0, 2, 0, 0, 0]]
+        );
+        assert_eq!(
+            encoded(&meta, "Session", "KeyOwner", &["0x61757261", "0x0102"]),
+            [[b"aura".as_slice(), &[2 << 2, 1, 2]].concat()]
+        );
+        refusal(&meta, "Scheduler", "Retries", &["1", "x"]);
+        refusal(&meta, "Session", "KeyOwner", &["0x61757261", "hello"]);
+    }
+
+    #[test]
+    fn keys_that_are_missing_leave_the_key_partial() {
+        let meta = kreivo();
+        assert!(build(&meta, "System", "Account", &[]).unwrap().is_partial());
+        let account = format!("0x{}", "07".repeat(32));
+        let devices = build(&meta, "Pass", "Devices", &[&account]).unwrap();
+        assert!(devices.is_partial());
+        assert!(matches!(
+            devices.args.as_slice(),
+            [KeyValue::Value(_), KeyValue::Empty(_)]
+        ));
+    }
+
+    #[test]
+    fn text_that_is_not_a_key_of_the_type_is_refused() {
+        let meta = kreivo();
+        assert_eq!(
+            refusal(&meta, "System", "Account", &["0xzz"]),
+            "storage key: 0x is not followed by hex"
+        );
+        assert_eq!(
+            refusal(&meta, "System", "BlockHash", &["4294967296"]),
+            "storage key: bad input: 4294967296 out of range"
+        );
+        // The second key is refused in the last case below, not the first.
+        assert_eq!(
+            encoded(&meta, "XcmpQueue", "OutboundXcmpMessages", &["1000", "7"]),
+            [vec![0xe8, 3, 0, 0], vec![7, 0]]
+        );
+        for (pallet, item, keys) in [
+            ("System", "Account", &["hello"][..]),
+            ("System", "Account", &[""]),
+            ("System", "BlockHash", &["abc"]),
+            ("System", "BlockHash", &["-1"]),
+            // The first and the second key of a map with a hasher for each.
+            ("Pass", "Devices", &["hello", "0x01"]),
+            ("XcmpQueue", "OutboundXcmpMessages", &["1000", "x"]),
+        ] {
+            assert!(refusal(&meta, pallet, item, keys).starts_with("storage key: "));
+        }
     }
 }

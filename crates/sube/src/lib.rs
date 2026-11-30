@@ -59,9 +59,9 @@ pub use builder::{EdgeResources, EdgeSube, connect_edge, connect_edge_with_meta}
 pub use builder::{Sube, SubeBuilder};
 pub use extrinsic::{
     AssembledExtrinsic, AuthorizationSummary, ChainProperties, DispatchOutcome, EncodeCall,
-    EncodedExtension, EncodedExtrinsic, Mortality, PreparedCall, Text, TransactionEvent,
-    TransactionOptions, TransactionReceipt, TransactionReport, TransactionValidity,
-    TransactionWeight, WaitFor,
+    EncodedExtension, EncodedExtrinsic, InvalidTransaction, Mortality, PreparedCall, Text,
+    TransactionEvent, TransactionOptions, TransactionReceipt, TransactionReport,
+    TransactionValidity, TransactionWeight, UnknownTransaction, ValidityError, WaitFor,
 };
 pub use meta::Metadata;
 #[cfg(any(
@@ -446,7 +446,10 @@ impl Backend for Offline {
 
 // --- Error ---
 
+/// What sube fails with. Later versions may add variants, so a `match` on it
+/// needs a wildcard arm.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum Error {
     ChainUnavailable,
     BadInput,
@@ -467,8 +470,27 @@ pub enum Error {
     SubscriptionClosed,
     OperationFailed(String),
     ConnectionTimeout,
-    RuntimeUpgrade { built_spec: u32, current_spec: u32 },
+    RuntimeUpgrade {
+        built_spec: u32,
+        current_spec: u32,
+    },
     GenesisMismatch,
+    /// The chain refused the transaction before including it in a block.
+    TransactionInvalid {
+        /// The node's words, which differ between nodes: for a person to
+        /// read, not to match on.
+        reason: String,
+        /// What the runtime answers when it is asked to validate the
+        /// transaction again, at the best block this client knows of, or
+        /// at the finalized one when that block cannot be asked.
+        ///
+        /// It is a second opinion, not the node's cause: the node validated
+        /// at its own best block, and a block that arrived in between can
+        /// change the answer. `None` when the runtime could not be asked,
+        /// does not refuse the transaction there, or answers an error this
+        /// version does not know.
+        validity: Option<ValidityError>,
+    },
 }
 
 impl fmt::Display for Error {
@@ -503,6 +525,14 @@ impl fmt::Display for Error {
             Self::GenesisMismatch => {
                 write!(f, "transaction was built for a different chain genesis")
             }
+            Self::TransactionInvalid {
+                reason,
+                validity: Some(validity),
+            } => write!(f, "transaction invalid: {validity} ({reason})"),
+            Self::TransactionInvalid {
+                reason,
+                validity: None,
+            } => write!(f, "transaction invalid: {reason}"),
         }
     }
 }

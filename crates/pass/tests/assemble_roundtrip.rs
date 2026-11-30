@@ -247,3 +247,197 @@ fn pass_authenticator_assembles_a_device_credential() {
     assert_eq!(assembled.signing_account, vec![0x02; 32]);
     assert_eq!(assembled.scheme, "PassAuthenticate");
 }
+
+fn identity() -> pass::PassIdentity {
+    pass::PassIdentity {
+        account: pass::Account([0x33; 32]),
+        device_id: pass::DeviceId([0x02; 32]),
+        user_id: pass::HashedUserId([0x44; 32]),
+        authority_id: pass::AuthorityId([0x22; 32]),
+        context: 42,
+        block_hash: [0x99; 32],
+    }
+}
+
+/// A device that answers later gives the bytes a device at hand gives: the
+/// `Pending` asks what `PassAuthenticator` asks, and `finish` adds only the
+/// length prefix.
+#[test]
+fn a_pending_transaction_finishes_as_the_one_step_assembly() {
+    let meta = Metadata::from_bytes(KREIVO_META).expect("decode");
+    let config = pass::PassRuntimeConfig::discover(&meta).expect("pass config");
+    let call = pass::workflow::prepare_remove_device(&meta, &config, pass::DeviceId([0x11; 32]))
+        .expect("remove_device call");
+    let identity = identity();
+
+    let device = RecordingDevice {
+        challenge: RefCell::new(None),
+    };
+    let authenticator = pass::PassAuthenticator::new(
+        &device,
+        identity.account,
+        identity.device_id,
+        identity.user_id,
+        identity.authority_id,
+        identity.context,
+        identity.block_hash,
+    );
+    assert_eq!(authenticator.identity(), identity);
+    let one_step = futures_lite::future::block_on(authenticator.assemble(
+        &call.bytes,
+        &meta.extrinsic,
+        &meta.registry,
+        &ctx(),
+        &[],
+    ))
+    .expect("assemble");
+
+    let pending =
+        pass::Pending::new(identity, call.clone(), ctx(), Vec::new(), &meta).expect("pending");
+    assert_eq!(Some(pending.request.challenge), *device.challenge.borrow());
+    // Mortal for 64 blocks from the checkpoint at 128.
+    assert_eq!(pending.expires_at(), Some(192));
+
+    // The answer arrives: the same credential the device at hand gave.
+    let credential = futures_lite::future::block_on(pass::DeviceAuthenticator::assert(
+        &device,
+        &pending.request,
+    ))
+    .expect("credential");
+    let extrinsic = pending.finish(credential, &meta).expect("finish");
+
+    let length = u8::try_from(one_step.bytes.len() % 64).expect("fits") << 2 | 0b01;
+    // A two-byte compact length: the extrinsic is longer than 63 bytes.
+    assert!(one_step.bytes.len() > 63 && one_step.bytes.len() < 1 << 14);
+    assert_eq!(extrinsic.bytes[0], length);
+    assert_eq!(
+        hex::encode(&extrinsic.bytes[2..]),
+        hex::encode(&one_step.bytes)
+    );
+    assert_eq!(extrinsic.call, call);
+    assert_eq!(extrinsic.nonce, ctx().account_nonce);
+    assert_eq!(extrinsic.expires_at, Some(192));
+    assert_eq!(extrinsic.authorization.nonce_account, vec![0x33; 32]);
+    assert_eq!(extrinsic.authorization.signing_account, vec![0x02; 32]);
+}
+
+/// A `Pending` whose call or context changed after the device was asked is
+/// refused. The answer itself is the runtime's to verify: `finish` builds
+/// the extrinsic from whatever credential it is given.
+#[test]
+fn a_pending_transaction_that_changed_is_refused() {
+    let meta = Metadata::from_bytes(KREIVO_META).expect("decode");
+    let config = pass::PassRuntimeConfig::discover(&meta).expect("pass config");
+    let call = pass::workflow::prepare_remove_device(&meta, &config, pass::DeviceId([0x11; 32]))
+        .expect("remove_device call");
+    let pending = pass::Pending::new(identity(), call, ctx(), Vec::new(), &meta).expect("pending");
+    let credential = pass::key::credential(
+        &pending.request,
+        pass::key::SignatureType::Sr25519,
+        &[9; 64],
+    )
+    .expect("credential");
+    pending
+        .finish(credential.clone(), &meta)
+        .expect("the unchanged transaction finishes");
+
+    let mut later = pending.clone();
+    later.context.account_nonce += 1;
+    assert!(later.finish(credential.clone(), &meta).is_err());
+
+    let mut other = pending.clone();
+    other.call = pass::workflow::prepare_remove_device(&meta, &config, pass::DeviceId([0x12; 32]))
+        .expect("remove_device call");
+    assert!(other.finish(credential, &meta).is_err());
+}
+
+/// A registration built from an attestation made elsewhere is the call
+/// `prepare_enrollment` builds with the device at hand.
+#[test]
+fn a_registration_from_an_attestation_is_the_enrollment_call() {
+    let meta = Metadata::from_bytes(KREIVO_META).expect("decode");
+    let config = pass::PassRuntimeConfig::discover(&meta).expect("pass config");
+    let user = pass::HashedUserId([0x44; 32]);
+    let request = ChallengeRequest::enrollment(
+        user,
+        config.derive_account(user),
+        config.authority_id,
+        42,
+        &[0x99; 32],
+    );
+    let attestation = pass::key::attestation(
+        &request,
+        &[7; 32],
+        pass::key::SignatureType::Sr25519,
+        &[9; 64],
+    )
+    .expect("attestation");
+    assert_eq!(attestation.device_id, pass::key::device_id(&[7; 32]));
+    assert_eq!(attestation.device_id, pass::DeviceId([7; 32]));
+    let call =
+        pass::workflow::prepare_register(&meta, &config, user, &attestation).expect("register");
+
+    /// The key at hand, which signs as the one elsewhere did.
+    struct KeyAtHand;
+    impl pass::DeviceAuthenticator for KeyAtHand {
+        fn variant(&self) -> &'static str {
+            pass::key::VARIANT
+        }
+        async fn attest(&self, request: &ChallengeRequest) -> Result<DeviceAttestation> {
+            pass::key::attestation(
+                request,
+                &[7; 32],
+                pass::key::SignatureType::Sr25519,
+                &[9; 64],
+            )
+        }
+        async fn assert(&self, _: &ChallengeRequest) -> Result<DynValue> {
+            unreachable!("enrolling never asserts")
+        }
+    }
+    let draft = futures_lite::future::block_on(pass::workflow::prepare_enrollment(
+        &meta, &config, user, 42, [0x99; 32], &KeyAtHand,
+    ))
+    .expect("enrollment");
+    assert_eq!(call, draft.call);
+    assert_eq!(call.pallet, config.pallet);
+
+    let unknown = DeviceAttestation {
+        variant: "Unknown".into(),
+        ..attestation
+    };
+    assert!(pass::workflow::prepare_register(&meta, &config, user, &unknown).is_err());
+}
+
+/// A signature or a public key of another length than its type's is refused:
+/// it would be written as it comes, into an extrinsic of another shape.
+#[test]
+fn a_key_answer_of_the_wrong_length_is_refused() {
+    use pass::key::SignatureType::{Ecdsa, Ed25519, Sr25519};
+
+    let request = ChallengeRequest::enrollment(
+        pass::HashedUserId([0x44; 32]),
+        pass::Account([0x33; 32]),
+        pass::AuthorityId([0x22; 32]),
+        42,
+        &[0x99; 32],
+    );
+    for (kind, signature) in [(Sr25519, 64), (Ed25519, 64), (Ecdsa, 65)] {
+        assert!(pass::key::credential(&request, kind, &vec![9; signature]).is_ok());
+        for other in [0, 10, signature - 1, signature + 1, 200] {
+            assert!(
+                pass::key::credential(&request, kind, &vec![9; other]).is_err(),
+                "{kind:?} takes {other} bytes"
+            );
+        }
+    }
+    let attest = |key: usize, kind, signature: usize| {
+        pass::key::attestation(&request, &vec![7; key], kind, &vec![9; signature])
+    };
+    assert!(attest(32, Sr25519, 64).is_ok());
+    assert!(attest(33, Ecdsa, 65).is_ok());
+    assert!(attest(32, Sr25519, 65).is_err());
+    assert!(attest(33, Sr25519, 64).is_err());
+    assert!(attest(32, Ecdsa, 65).is_err());
+    assert!(attest(0, Ed25519, 64).is_err());
+}
