@@ -270,37 +270,46 @@ pub mod any {
 
 /// The sr25519 key pair, for a caller that knows its algorithm and does not
 /// go through [`any::Pair`].
-///
-/// [`Pair`](sr25519::Pair) is schnorrkel's own key pair. Unlike the other
-/// pairs it can be cloned, its secret key is a public field, and its `Debug`
-/// output is the secret key: never log one.
 #[cfg(feature = "sr25519")]
 pub mod sr25519 {
     use super::{derive::Junction, Bytes, Derive, Signer};
     use schnorrkel::{
         derive::{ChainCode, Derivation},
-        signing_context, ExpansionMode, MiniSecretKey, SecretKey, MINI_SECRET_KEY_LENGTH,
+        signing_context, ExpansionMode, Keypair, MiniSecretKey, SecretKey, MINI_SECRET_KEY_LENGTH,
     };
+    use zeroize::{Zeroize, Zeroizing};
 
-    pub use schnorrkel::Keypair as Pair;
     pub(super) const SEED_LEN: usize = MINI_SECRET_KEY_LENGTH;
     pub(super) const SIG_LEN: usize = 64;
     pub type Public = Bytes<32>;
     pub type Signature = Bytes<64>;
     const SIGNING_CTX: &[u8] = b"substrate";
 
+    /// A key pair made from a seed with [`from_bytes`], which takes its
+    /// first 32 bytes, or derived from another pair. Its secret key cannot
+    /// be read, it is not `Clone`, and its `Debug` output is the public key.
+    /// The secret key is wiped when the pair is dropped.
+    ///
+    /// Deriving with a path that has no junction, such as an empty one,
+    /// gives a pair of the same key.
+    ///
+    /// [`from_bytes`]: crate::Pair::from_bytes
+    pub struct Pair {
+        keypair: Keypair,
+    }
+
     impl super::Pair for Pair {
         type Public = Public;
 
         fn from_bytes(bytes: &[u8]) -> Option<Self> {
             let minikey = MiniSecretKey::from_bytes(bytes.get(..SEED_LEN)?).ok()?;
-            Some(minikey.expand_to_keypair(ExpansionMode::Ed25519))
+            Some(Pair {
+                keypair: minikey.expand_to_keypair(ExpansionMode::Ed25519),
+            })
         }
 
         fn public(&self) -> Self::Public {
-            let mut key = [0u8; 32];
-            key.copy_from_slice(self.public.as_ref());
-            key
+            self.keypair.public.to_bytes()
         }
     }
 
@@ -313,7 +322,7 @@ pub mod sr25519 {
 
         async fn sign_msg(&self, msg: impl AsRef<[u8]>) -> Result<Self::Signature, super::SigningError> {
             let context = signing_context(SIGNING_CTX);
-            Ok(self.sign(context.bytes(msg.as_ref())).to_bytes())
+            Ok(self.keypair.sign(context.bytes(msg.as_ref())).to_bytes())
         }
 
         async fn verify(&self, msg: impl AsRef<[u8]>, sig: impl AsRef<[u8]>) -> bool {
@@ -321,7 +330,8 @@ pub mod sr25519 {
                 Ok(s) => s,
                 Err(_) => return false,
             };
-            self.public
+            self.keypair
+                .public
                 .verify_simple(SIGNING_CTX, msg.as_ref(), &sig)
                 .is_ok()
         }
@@ -334,8 +344,9 @@ pub mod sr25519 {
         where
             Self: Sized,
         {
-            super::derive::parse_substrate_junctions(path)
-                .fold(self.secret.clone(), |key, (part, hard)| {
+            let secret = super::derive::parse_substrate_junctions(path).fold(
+                self.keypair.secret.clone(),
+                |key, (part, hard)| {
                     if hard {
                         key.hard_derive_mini_secret_key(Some(ChainCode(part)), [])
                             .0
@@ -343,8 +354,35 @@ pub mod sr25519 {
                     } else {
                         derive_simple(key, part)
                     }
-                })
-                .into()
+                },
+            );
+            Pair {
+                keypair: secret.into(),
+            }
+        }
+    }
+
+    impl Zeroize for Pair {
+        fn zeroize(&mut self) {
+            self.keypair.zeroize();
+        }
+    }
+
+    impl Drop for Pair {
+        fn drop(&mut self) {
+            // schnorrkel wipes the secret key when the key pair is dropped.
+            // It is done here as well, as the other pairs do.
+            self.zeroize();
+        }
+    }
+
+    impl core::fmt::Debug for Pair {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("sr25519::Pair(0x")?;
+            for byte in self.keypair.public.to_bytes() {
+                write!(f, "{byte:02x}")?;
+            }
+            f.write_str(")")
         }
     }
 
@@ -352,10 +390,10 @@ pub mod sr25519 {
         use rand_chacha::rand_core::SeedableRng;
         // Seed from secret key bytes for a per-key deterministic nonce
         // instead of a globally predictable zero seed.
-        let key_bytes = key.to_bytes();
-        let mut seed = [0u8; 32];
+        let key_bytes = Zeroizing::new(key.to_bytes());
+        let mut seed = Zeroizing::new([0u8; 32]);
         seed.copy_from_slice(&key_bytes[..32]);
-        let rng = rand_chacha::ChaChaRng::from_seed(seed);
+        let rng = rand_chacha::ChaChaRng::from_seed(*seed);
         key.derived_key_simple_rng(ChainCode(j), [], rng).0
     }
 
