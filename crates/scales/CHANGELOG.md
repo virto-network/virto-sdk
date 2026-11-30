@@ -23,7 +23,7 @@
 - A sequence or a map whose length is more than its bytes can hold is
   refused before it is serialized. The length went to the serializer first,
   and `serde_json::Value` reserved memory for it: the process could stop.
-  Elements that take no bytes are not covered.
+  Elements that may take no bytes are not covered.
 - `Value::size` is an error when a length and what comes before it overflow
   a `usize`. It used to panic, or wrap around in a release build.
 - With type information, a sequence or a map with more values than a tuple,
