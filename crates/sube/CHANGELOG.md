@@ -86,6 +86,11 @@
 - `Signer::signature_variant` names the metadata signature variant a signer
   produces (`&str`, default `"Sr25519"`).
 - Optional `libwallet` adapter for ordinary wallet signers.
+- `EncodedExtrinsic::from_assembled` length-prefixes an extrinsic that was
+  assembled apart from `build_transaction`, for `submit_transaction`.
+  `ChainContext` is `Clone`, `Debug`, `PartialEq` and `Eq`, and
+  `ChainContext::expires_at` gives the last block its transactions are valid
+  in.
 - Non-mutating `sube query` and `sube tx` CLI commands.
 - `prepare_batch_all` and `Sube::prepare_batch_all` make one
   `Utility.batch_all` call of several prepared calls.
@@ -93,6 +98,10 @@
 
 ### Fixed
 
+- A storage query whose key text cannot be encoded as the key's type fails
+  with `Error::Encode`. It used to be answered for another key, mostly an
+  empty one: `System/Account/hello`, hex that is not hex, a number out of
+  range.
 - Signed transactions could not be built from V14 metadata (what
   `Metadata_metadata` returns), which declares no address or signature type;
   they now fall back to `MultiAddress::Id` and `MultiSignature`.

@@ -118,7 +118,9 @@ impl DeviceFilter {
     /// and deduplicated, exactly as they will be stored.
     pub fn runtime_value(&self) -> DynValue {
         match self {
-            Self::Admin => DynValue::obj(&[("Admin", DynValue::Null)]),
+            // A variant without fields is its name: a null after it would be
+            // written as one more byte.
+            Self::Admin => DynValue::Str("Admin".into()),
             Self::Pallets(pallets) => DynValue::obj(&[(
                 "Pallets",
                 DynValue::Seq(sorted(pallets).into_iter().map(DynValue::from).collect()),
@@ -235,6 +237,35 @@ mod tests {
         assert_eq!(
             DeviceFilter::this_call(&call).unwrap(),
             DeviceFilter::Calls(vec![CallIndex { pallet: 0, call: 7 }])
+        );
+    }
+
+    #[test]
+    fn filters_encode_as_the_runtime_type() {
+        let metadata = kreivo();
+        let session = DynValue::obj(&[("Id", DynValue::Bytes(vec![7; 32]))]);
+        let encoded = |filter: &DeviceFilter| {
+            let call = sube::extrinsic::prepare_call(
+                &metadata,
+                "pass/add_session_key_with_filter",
+                &DynValue::obj(&[
+                    ("session", session.clone()),
+                    ("duration", DynValue::Null),
+                    ("filter", filter.runtime_value()),
+                ]),
+            )
+            .unwrap();
+            // After the indices, the address and the absent duration.
+            call.bytes[2 + 33 + 1..].to_vec()
+        };
+        assert_eq!(encoded(&DeviceFilter::Admin), [0]);
+        assert_eq!(
+            encoded(&DeviceFilter::Pallets(vec![9, 5])),
+            [1, 2 << 2, 5, 9]
+        );
+        assert_eq!(
+            encoded(&DeviceFilter::Calls(vec![CallIndex { pallet: 5, call: 2 }])),
+            [2, 1 << 2, 5, 2]
         );
     }
 
