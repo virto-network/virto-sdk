@@ -5,6 +5,25 @@
 - scale-serialization is now GPL-3.0-or-later, like the rest of the Virto
   SDK. Releases up to 1.2.0 remain Apache-2.0.
 
+### Fixed
+
+- `Value::size` took an array to be as long as its first element times its
+  length. That is wrong when the elements differ in length, as the junctions
+  of an XCM location do, so a value holding such an array was split at the
+  wrong byte: `to_text`, `Display` and serializing it gave another value or
+  panicked, and `Value::array_get` gave the wrong bytes. Each element is now
+  measured.
+- A value whose bytes end before its type does is an error, and `None` from
+  `field`, `field_at`, `tuple_get` and `variant_field_at`. `Cursor::next_value`,
+  `to_text`, those accessors and serializing a `Value` could panic on one.
+- `Value::size` is an error for a length that does not fit a `usize`,
+  instead of an overflow.
+- With type information, more values than a tuple, a tuple struct or a tuple
+  variant has fields are refused. They used to panic, as bytes given for a
+  tuple type did.
+- `from_text` panicked when the text left after a value had a multi-byte
+  character across its 40th byte.
+
 ## 1.2.0
 
 Serializing with type information is stricter and fixes several encodings,

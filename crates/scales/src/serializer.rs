@@ -546,11 +546,13 @@ pub enum FieldTypes<'reg> {
 }
 
 impl FieldTypes<'_> {
-    fn next(&mut self) -> TypeId {
+    fn next(&mut self) -> Result<TypeId> {
         let FieldTypes::Ids(ids) = self;
-        let (first, rest) = ids.split_first().expect("field available");
+        let (first, rest) = ids
+            .split_first()
+            .ok_or_else(|| Error::BadInput("more values than the type has fields".into()))?;
         *ids = rest;
-        *first
+        Ok(*first)
     }
 }
 
@@ -760,7 +762,7 @@ where
             }
             TypedSerializer::Composite(ser, field_types) => {
                 let reg = ser.registry.expect("called having type");
-                ser.ty_id = Some(unwrap_newtype(reg, field_types.next()));
+                ser.ty_id = Some(unwrap_newtype(reg, field_types.next()?));
                 ser.ty_hint = None;
             }
             TypedSerializer::Enum(ser) => {
@@ -803,7 +805,7 @@ where
         match self {
             TypedSerializer::Composite(ser, field_types) => {
                 let reg = ser.registry.expect("called having type");
-                ser.ty_id = Some(unwrap_newtype(reg, field_types.next()));
+                ser.ty_id = Some(unwrap_newtype(reg, field_types.next()?));
                 ser.ty_hint = None;
             }
             TypedSerializer::Sequence(ser, ty_id) => {
