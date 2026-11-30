@@ -629,6 +629,109 @@ fn test_compact_serialization_modes() {
 }
 
 #[test]
+fn a_compact_integer_is_read_at_every_width() {
+    use codec::Compact;
+
+    let (id, reg) = register(&Compact(0u128));
+    for value in [
+        0,
+        63,
+        64,
+        16_383,
+        16_384,
+        (1 << 30) - 1,
+        1 << 30,
+        u128::from(u32::MAX),
+        u128::from(u64::MAX),
+        18_446_744_073_709_551_615_007,
+        u128::MAX,
+    ] {
+        let data = Compact(value).encode();
+        let v = Value::new(&data, id, &reg);
+        assert_eq!(v.as_compact(), Some(value));
+        assert_eq!(crate::to_text(&v).unwrap(), value.to_string());
+        assert_eq!(v.to_string(), value.to_string());
+        assert_eq!(serde_json::to_string(&v).unwrap(), value.to_string());
+        // A `serde_json::Value` holds no more than 64 bits.
+        assert_eq!(to_value(&v).is_ok(), u64::try_from(value).is_ok());
+    }
+
+    // Not a compact type, a truncated one, and one wider than 128 bits.
+    let (plain, plain_reg) = register(&7u32);
+    assert_eq!(
+        Value::new(&[7, 0, 0, 0], plain, &plain_reg).as_compact(),
+        None
+    );
+    assert_eq!(Value::new(&[0b11, 1, 2], id, &reg).as_compact(), None);
+    let mut too_wide = vec![(13 << 2) | 0b11];
+    too_wide.extend([1; 17]);
+    assert_eq!(Value::new(&too_wide, id, &reg).as_compact(), None);
+}
+
+#[test]
+fn bytes_are_read_without_their_length() {
+    #[derive(Encode, TypeInfo)]
+    struct Returned {
+        flags: u32,
+        data: Vec<u8>,
+        hash: [u8; 4],
+        words: Vec<u16>,
+    }
+    let input = Returned {
+        flags: 1,
+        data: vec![9; 70],
+        hash: [1, 2, 3, 4],
+        words: vec![5, 6],
+    };
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data, id, &reg);
+
+    assert_eq!(v.field("data").unwrap().as_bytes(), Some(&[9u8; 70][..]));
+    assert_eq!(
+        v.field("hash").unwrap().as_bytes(),
+        Some(&[1u8, 2, 3, 4][..])
+    );
+    assert_eq!(v.field("words").unwrap().as_bytes(), None);
+    assert_eq!(v.field("flags").unwrap().as_bytes(), None);
+
+    let empty: Vec<u8> = Vec::new();
+    let (id, reg) = register(&empty);
+    assert_eq!(Value::new(&[0], id, &reg).as_bytes(), Some(&[][..]));
+    // A length the data does not have.
+    assert_eq!(Value::new(&[3 << 2, 1], id, &reg).as_bytes(), None);
+}
+
+#[test]
+fn a_newtype_gives_the_value_it_wraps() {
+    #[derive(Encode, TypeInfo)]
+    struct Id([u8; 4]);
+    #[derive(Encode, TypeInfo)]
+    struct Amount(u64);
+    #[derive(Encode, TypeInfo)]
+    struct Transfer {
+        to: Id,
+        amount: Amount,
+    }
+    let input = Transfer {
+        to: Id([1, 2, 3, 4]),
+        amount: Amount(7),
+    };
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data, id, &reg);
+
+    let to = v.field("to").unwrap();
+    assert_eq!(to.as_bytes(), None);
+    assert_eq!(to.inner().unwrap().as_bytes(), Some(&[1u8, 2, 3, 4][..]));
+    assert_eq!(
+        v.field("amount").unwrap().inner().unwrap().as_u64(),
+        Some(7)
+    );
+    assert!(v.inner().is_none());
+}
+
+#[test]
 fn test_option_none() -> Result<(), Error> {
     let input: Option<u32> = None;
     let data = input.encode();
@@ -774,4 +877,361 @@ fn test_registry_resolve_invalid_id() {
     assert!(reg.resolve(0).is_some());
     assert!(reg.resolve(1).is_none());
     assert!(reg.resolve(u32::MAX).is_none());
+}
+
+#[test]
+fn an_array_is_as_long_as_its_elements() {
+    use alloc::string::String;
+
+    #[derive(Encode, TypeInfo)]
+    struct Named {
+        names: [String; 3],
+        after: u16,
+    }
+    let input = Named {
+        names: ["a".into(), String::new(), "bcd".into()],
+        after: 0xBEEF,
+    };
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data, id, &reg);
+    assert_eq!(v.size().unwrap(), data.len());
+
+    let names = v.field("names").unwrap();
+    assert_eq!(names.size().unwrap(), data.len() - 2);
+    assert_eq!(names.array_get(0).unwrap().as_str(), Some("a"));
+    assert_eq!(names.array_get(1).unwrap().as_str(), Some(""));
+    assert_eq!(names.array_get(2).unwrap().as_str(), Some("bcd"));
+    assert!(names.array_get(3).is_none());
+    assert_eq!(v.field("after").unwrap().as_u16(), Some(0xBEEF));
+
+    // Elements of one size, and none at all.
+    let ids = [[7u8; 32], [9u8; 32]];
+    let data = ids.encode();
+    let (id, reg) = register(&ids);
+    let v = Value::new(&data, id, &reg);
+    assert_eq!(v.size().unwrap(), 64);
+    assert_eq!(v.array_get(1).unwrap().as_ref(), &[9u8; 32]);
+
+    let none: [String; 0] = [];
+    let (id, reg) = register(&none);
+    let v = Value::new(&[], id, &reg);
+    assert_eq!(v.size().unwrap(), 0);
+    assert!(v.array_get(0).is_none());
+}
+
+#[test]
+fn a_value_cut_short_has_no_size() {
+    use alloc::string::String;
+
+    let input: [String; 3] = ["a".into(), "b".into(), "cd".into()];
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    for cut in 1..=3 {
+        let v = Value::new(&data[..data.len() - cut], id, &reg);
+        assert!(v.size().is_err(), "{cut} bytes short");
+        assert_eq!(v.array_get(1).unwrap().as_str(), Some("b"));
+        assert!(v.array_get(2).is_none(), "{cut} bytes short");
+    }
+
+    fn cut_short<T: Encode + TypeInfo + 'static>(input: T) {
+        let data = input.encode();
+        let (id, reg) = register(&input);
+        assert_eq!(Value::new(&data, id, &reg).size().unwrap(), data.len());
+        for len in 0..data.len() {
+            assert!(Value::new(&data[..len], id, &reg).size().is_err(), "{len}");
+        }
+    }
+    cut_short((1u32, 2u32));
+    cut_short([7u8; 32]);
+    cut_short([1u32, 2, 3]);
+    cut_short(String::from("abc"));
+    cut_short(alloc::vec![1u16, 2, 3]);
+    cut_short([[7u8; 32]; 2]);
+    cut_short(Some(7u64));
+}
+
+#[test]
+fn an_array_of_elements_of_one_size_is_not_walked() {
+    // Four thousand million elements that take no bytes, and as many
+    // structs of two integers: neither can be measured one by one.
+    let reg = Registry::new(alloc::vec![
+        TypeDefOwned::Tuple(alloc::vec![]),
+        TypeDefOwned::Array(0, u32::MAX),
+        TypeDefOwned::U8,
+        TypeDefOwned::Tuple(alloc::vec![2, 2]),
+        TypeDefOwned::Array(3, u32::MAX),
+    ]);
+    assert_eq!(Value::new(&[], 1, &reg).size().unwrap(), 0);
+    assert!(Value::new(&[], 1, &reg).array_get(u32::MAX - 1).is_some());
+    assert!(Value::new(&[1, 2, 3, 4], 4, &reg).size().is_err());
+    let second = Value::new(&[1, 2, 3, 4], 4, &reg).array_get(1).unwrap();
+    assert_eq!(second.as_ref(), &[3, 4]);
+}
+
+#[test]
+fn a_length_beyond_the_address_space_is_refused() {
+    // A string that says it is 2^64 - 1 bytes long.
+    let mut data = alloc::vec![0b0001_0011u8];
+    data.extend_from_slice(&[0xFF; 8]);
+    let input = alloc::string::String::new();
+    let (id, reg) = register(&input);
+    assert!(Value::new(&data, id, &reg).size().is_err());
+
+    // The same after another value: its end is beyond any position.
+    let input = (1u8, alloc::string::String::new());
+    let (id, reg) = register(&input);
+    let mut data = alloc::vec![1u8, 0b0001_0011];
+    data.extend_from_slice(&(u64::MAX - 9).to_le_bytes());
+    let v = Value::new(&data, id, &reg);
+    assert!(v.size().is_err());
+    assert_eq!(v.tuple_get(0).unwrap().as_u8(), Some(1));
+    assert!(v.tuple_get(1).is_none());
+}
+
+#[test]
+fn a_cursor_stops_at_the_end_of_the_data() {
+    use crate::value::Cursor;
+
+    let input = (1u32, 2u32);
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let ty = Value::new(&data, id, &reg).tuple_get(0).unwrap().ty_id;
+
+    let mut cursor = Cursor::new(&data[..5], &reg);
+    assert_eq!(cursor.next_value(ty).unwrap().as_u32(), Some(1));
+    assert!(cursor.next_value(ty).is_err());
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn a_value_cut_short_is_not_serialized() {
+    let input = (1u32, 2u32);
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data[..5], id, &reg);
+    assert!(serde_json::to_value(&v).is_err());
+}
+
+#[test]
+fn a_field_cut_short_is_not_there() {
+    #[derive(Encode, TypeInfo)]
+    struct Named {
+        id: u32,
+        name: alloc::string::String,
+    }
+    #[derive(Encode, TypeInfo)]
+    enum Choice {
+        Two(u8, alloc::string::String),
+    }
+
+    let input = Named {
+        id: 1,
+        name: "name".into(),
+    };
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data[..data.len() - 1], id, &reg);
+    assert_eq!(v.field("id").unwrap().as_u32(), Some(1));
+    assert!(v.field("name").is_none());
+    assert!(v.field_at(1).is_none());
+
+    let input = (1u32, alloc::string::String::from("name"));
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data[..data.len() - 1], id, &reg);
+    assert_eq!(v.tuple_get(0).unwrap().as_u32(), Some(1));
+    assert!(v.tuple_get(1).is_none());
+
+    let input = Choice::Two(1, "name".into());
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data[..data.len() - 1], id, &reg);
+    assert_eq!(v.variant_field_at(0).unwrap().as_u8(), Some(1));
+    assert!(v.variant_field_at(1).is_none());
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn an_integer_cut_short_is_not_serialized() {
+    let (id, reg) = register(&1u32);
+    assert!(serde_json::to_value(Value::new(&[1, 0], id, &reg)).is_err());
+    let (id, reg) = register(&true);
+    assert!(serde_json::to_value(Value::new(&[], id, &reg)).is_err());
+    let (id, reg) = register(&'a');
+    assert!(serde_json::to_value(Value::new(&[0x61], id, &reg)).is_err());
+    let input = Some(7u64);
+    let (id, reg) = register(&input);
+    assert!(serde_json::to_value(Value::new(&input.encode()[..5], id, &reg)).is_err());
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn a_sequence_longer_than_its_data_is_not_serialized() {
+    // A length is given to the serializer before any element, and
+    // `serde_json::Value` reserves memory for it.
+    const HUGE: u128 = (usize::MAX >> 2) as u128;
+    let (id, reg) = register(&alloc::vec![1u32]);
+    let mut data = alloc::vec![];
+    crate::compact_encode(HUGE, &mut data);
+    data.extend_from_slice(&[1, 0, 0, 0]);
+    assert!(serde_json::to_value(Value::new(&data, id, &reg)).is_err());
+
+    let reg = Registry::new(alloc::vec![TypeDefOwned::U8, TypeDefOwned::Map(0, 0)]);
+    let mut data = alloc::vec![];
+    crate::compact_encode(HUGE, &mut data);
+    data.extend_from_slice(&[1, 2]);
+    assert!(serde_json::to_value(Value::new(&data, 1, &reg)).is_err());
+
+    // Elements that differ in length take a byte or more each.
+    let (id, reg) = register(&alloc::vec![alloc::string::String::new()]);
+    let mut data = alloc::vec![];
+    crate::compact_encode(HUGE, &mut data);
+    data.extend_from_slice(&[0, 0, 0]);
+    assert!(serde_json::to_value(Value::new(&data, id, &reg)).is_err());
+
+    // So do elements made of a few types.
+    #[derive(Encode, TypeInfo)]
+    struct Account([u8; 32]);
+    let (id, reg) = register(&alloc::vec![(Account([0; 32]), 1u128)]);
+    let mut data = alloc::vec![];
+    crate::compact_encode(HUGE, &mut data);
+    data.extend_from_slice(&[0; 48]);
+    assert!(serde_json::to_value(Value::new(&data, id, &reg)).is_err());
+
+    // Keys that take no bytes do not make room for the values.
+    let mut data = alloc::vec![];
+    crate::compact_encode(HUGE, &mut data);
+    data.extend_from_slice(&[1, 2]);
+    let reg = Registry::new(alloc::vec![
+        TypeDefOwned::U8,
+        TypeDefOwned::Tuple(alloc::vec![]),
+        TypeDefOwned::Map(1, 0),
+        TypeDefOwned::Map(0, 1),
+    ]);
+    assert!(serde_json::to_value(Value::new(&data, 2, &reg)).is_err());
+    assert!(serde_json::to_value(Value::new(&data, 3, &reg)).is_err());
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn elements_that_take_no_bytes_are_as_many_as_the_length_says() {
+    #[derive(Encode, TypeInfo, Clone)]
+    struct Unit;
+    #[derive(Encode, TypeInfo, Clone)]
+    struct Wrapped(Unit);
+    #[derive(Encode, TypeInfo, Clone)]
+    struct Empty {}
+    #[derive(Encode, TypeInfo, Clone)]
+    struct Both {
+        wrapped: Wrapped,
+        none: [alloc::string::String; 0],
+    }
+
+    fn three<T: Encode + TypeInfo + Clone + 'static>(element: T) {
+        let input = alloc::vec![element; 3];
+        let data = input.encode();
+        assert_eq!(data, [3 << 2]);
+        let (id, reg) = register(&input);
+        let value = Value::new(&data, id, &reg);
+        assert_eq!(value.size().unwrap(), 1);
+        let json = serde_json::to_value(&value).unwrap();
+        assert_eq!(json.as_array().unwrap().len(), 3);
+    }
+    three(());
+    three(Unit);
+    three(Wrapped(Unit));
+    three(Empty {});
+    three([0u8; 0]);
+    three([[0u32; 4]; 0]);
+    three::<[alloc::string::String; 0]>([]);
+    three(((), [(); 5], Wrapped(Unit)));
+    three(Both {
+        wrapped: Wrapped(Unit),
+        none: [],
+    });
+
+    // However deep the type that takes none is.
+    let mut types: alloc::vec::Vec<_> = (1..=40).map(TypeDefOwned::StructNewType).collect();
+    types.push(TypeDefOwned::StructUnit);
+    types.push(TypeDefOwned::Sequence(0));
+    types.push(TypeDefOwned::U8);
+    types.push(TypeDefOwned::Map(42, 0));
+    let reg = Registry::new(types);
+    let json = serde_json::to_value(Value::new(&[3 << 2], 41, &reg)).unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 3);
+    let json = serde_json::to_value(Value::new(&[2 << 2, 1, 2], 43, &reg)).unwrap();
+    assert_eq!(json.as_object().unwrap().len(), 2);
+
+    // And however many types it is made of, more than are looked at.
+    let reg = Registry::new(alloc::vec![
+        TypeDefOwned::StructUnit,
+        TypeDefOwned::Tuple(alloc::vec![0; 300]),
+        TypeDefOwned::Sequence(1),
+    ]);
+    let json = serde_json::to_value(Value::new(&[3 << 2], 2, &reg)).unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn a_type_that_holds_another_many_times_is_not_looked_at_in_full() {
+    // Fifteen tuples, each of four of the next: a thousand million integers.
+    let mut types: alloc::vec::Vec<_> = (1..=15)
+        .map(|next| TypeDefOwned::Tuple(alloc::vec![next; 4]))
+        .collect();
+    types.push(TypeDefOwned::U8);
+    types.push(TypeDefOwned::Array(0, 1));
+    types.push(TypeDefOwned::Sequence(0));
+    let reg = Registry::new(types);
+    assert!(Value::new(&[], 16, &reg).size().is_err());
+    assert!(Value::new(&[1, 2, 3], 16, &reg).array_get(0).is_none());
+    #[cfg(feature = "json")]
+    assert!(serde_json::to_value(Value::new(&[1 << 2, 1, 2, 3], 17, &reg)).is_err());
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn text_and_bytes_are_as_long_as_they_say() {
+    let text = alloc::string::String::from("abc");
+    let (id, reg) = register(&text);
+    let data = text.encode();
+    assert!(serde_json::to_value(Value::new(&data[..2], id, &reg)).is_err());
+    let mut more = data.clone();
+    more.extend_from_slice(b"def");
+    assert_eq!(
+        serde_json::to_value(Value::new(&more, id, &reg)).unwrap(),
+        "abc"
+    );
+
+    let bytes = alloc::vec![1u8, 2, 3];
+    let (id, reg) = register(&bytes);
+    let data = bytes.encode();
+    assert!(serde_json::to_value(Value::new(&data[..2], id, &reg)).is_err());
+    let mut more = data.clone();
+    more.extend_from_slice(&[4, 5]);
+    assert_eq!(
+        serde_json::to_value(Value::new(&more, id, &reg)).unwrap(),
+        serde_json::json!([1, 2, 3])
+    );
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn a_variant_with_named_fields_cut_short_is_not_serialized() {
+    #[derive(Encode, TypeInfo)]
+    enum Choice {
+        Named {
+            id: u32,
+            name: alloc::string::String,
+        },
+    }
+    let input = Choice::Named {
+        id: 1,
+        name: "name".into(),
+    };
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    assert!(serde_json::to_string(&Value::new(&data, id, &reg)).is_ok());
+    assert!(serde_json::to_string(&Value::new(&data[..data.len() - 1], id, &reg)).is_err());
+    assert!(serde_json::to_string(&Value::new(&data[..3], id, &reg)).is_err());
 }
