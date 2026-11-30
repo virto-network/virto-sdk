@@ -26,10 +26,9 @@ pub fn from_text(input: &str, registry: &Registry, ty_id: TypeId) -> Result<Vec<
     parser.parse_value(ty_id, &mut out)?;
     if parser.pos != parser.input.len() {
         let trailing = &input[parser.pos..];
-        let truncated = if trailing.len() > 40 {
-            alloc::format!("{}...", &trailing[..40])
-        } else {
-            alloc::string::String::from(trailing)
+        let truncated = match trailing.char_indices().nth(40) {
+            Some((end, _)) => alloc::format!("{}...", &trailing[..end]),
+            None => alloc::string::String::from(trailing),
         };
         return Err(Error::BadInput(alloc::format!(
             "unexpected trailing input: '{truncated}'"
