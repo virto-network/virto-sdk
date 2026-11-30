@@ -167,10 +167,16 @@ impl Snapshot {
         decode_v1(&mut input).ok_or_else(|| snapshot_err("truncated or corrupt snapshot"))
     }
 
-    /// Write the snapshot to `path`. It is written beside it first, as
-    /// `<name>.partial`, and renamed, so a crash leaves the file that was
-    /// there instead of half of the new one.
+    /// Write the snapshot to `path`. It is written and synced beside it
+    /// first, as `<name>.partial`, and renamed, so a crash leaves the file
+    /// that was there instead of half of the new one. A failure leaves no
+    /// `.partial` file behind.
+    ///
+    /// `path` is replaced, not written into: a symbolic link there becomes
+    /// the file, and the file gets the permissions of a new one.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
+        use std::io::Write as _;
+
         let path = path.as_ref();
         let mut name = path
             .file_name()
@@ -178,8 +184,17 @@ impl Snapshot {
             .to_os_string();
         name.push(".partial");
         let partial = path.with_file_name(name);
-        std::fs::write(&partial, self.encode())?;
-        Ok(std::fs::rename(&partial, path)?)
+        let written = std::fs::File::create(&partial)
+            .and_then(|mut file| {
+                file.write_all(&self.encode())?;
+                file.sync_all()
+            })
+            .and_then(|()| std::fs::rename(&partial, path));
+        if written.is_err() {
+            // The first error is the one to report.
+            let _ = std::fs::remove_file(&partial);
+        }
+        Ok(written?)
     }
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
@@ -500,16 +515,29 @@ mod tests {
         // Only the snapshot is left, and a file that differs in its extension
         // is written through another name.
         second.save(dir.join("chain.bak")).unwrap();
-        let mut left: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        assert_eq!(left, ["chain.bak", "chain.snap"]);
-        // A file that could not be written leaves the one that was there.
-        assert!(first.save(dir.join("missing").join("chain.snap")).is_err());
-        assert!(first.save("/").is_err());
-        assert_eq!(Snapshot::load(&path).unwrap().state.main, second.state.main);
+        let files = |dir: &Path| {
+            let mut names: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(files(&dir), ["chain.bak", "chain.snap"]);
+        // What an interrupted save left beside the file is written over
+        // and gone.
+        std::fs::write(dir.join("chain.snap.partial"), b"half a snapshot").unwrap();
+        first.save(&path).unwrap();
+        assert_eq!(Snapshot::load(&path).unwrap().state.main, first.state.main);
+        assert_eq!(files(&dir), ["chain.bak", "chain.snap"]);
+        // A file that could not be written leaves the one that was there,
+        // and nothing beside it: here the name is taken by a directory.
+        std::fs::create_dir(dir.join("taken")).unwrap();
+        assert!(second.save(dir.join("taken")).is_err());
+        assert!(second.save(dir.join("missing").join("chain.snap")).is_err());
+        assert!(second.save("/").is_err());
+        assert_eq!(files(&dir), ["chain.bak", "chain.snap", "taken"]);
+        assert_eq!(Snapshot::load(&path).unwrap().state.main, first.state.main);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

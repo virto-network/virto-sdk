@@ -10,8 +10,10 @@
 
 use alloc::format;
 
+use scales::{TypeDef, TypeId};
+
 use crate::fork::{Diff, SharedFork};
-use crate::metadata::StorageKey;
+use crate::metadata::{KeyValue, StorageKey};
 use crate::{DynValue, Error, Metadata, Result};
 
 /// `ExtraFlags` of an account created since pallet-balances stopped counting
@@ -39,8 +41,15 @@ impl<'a> Dev<'a> {
 
     /// Create `account` holding `free` of the native token, and count it in
     /// the total issuance: the runtime refuses to move more than it issued.
+    /// The account is written as pallet-balances keeps it in
+    /// `System.Account`, with one provider reference, whatever `free` is:
+    /// give it at least the existential deposit, as the runtime would.
+    ///
     /// An account that exists is refused, since its nonce and reference
-    /// counters would be overwritten: transfer to it instead.
+    /// counters would be overwritten: transfer to it instead. So are an
+    /// `account` that is not as long as the runtime's account id, a `free`
+    /// that does not fit its balance, and a runtime that keeps balances
+    /// elsewhere.
     pub fn endow(&self, account: &[u8], free: u128) -> Result<()> {
         let entry = self.entry(
             "System",
@@ -48,6 +57,24 @@ impl<'a> Dev<'a> {
             &[format!("0x{}", hex::encode(account))],
         )?;
         let issuance = self.entry("Balances", "TotalIssuance", &[])?;
+        // A key is written as it comes: one of another length would be an
+        // entry the runtime cannot read.
+        let id = match entry.args.first() {
+            Some(KeyValue::Value((ty, ..))) => *ty,
+            _ => return Err(Error::Encode("System.Account is not a map".into())),
+        };
+        let id_len = scales::Value::new(account, id, &self.metadata.registry).size();
+        if id_len.ok() != Some(account.len()) {
+            return Err(Error::Encode(format!(
+                "{} bytes are not an account id",
+                account.len()
+            )));
+        }
+        if !self.keeps_balances(entry.ty) {
+            return Err(Error::Encode(
+                "System.Account holds no balance in this runtime".into(),
+            ));
+        }
         if self.read(&entry).is_some() {
             return Err(Error::OperationFailed("the account already exists".into()));
         }
@@ -56,8 +83,10 @@ impl<'a> Dev<'a> {
                 .ok_or_else(|| Error::Decode("Balances.TotalIssuance is not an integer".into()))?,
             None => 0,
         };
+        // What fits the issuance fits the account, a balance of the same type.
         let issued = issued
             .checked_add(free)
+            .filter(|issued| self.fits(issuance.ty, *issued))
             .ok_or_else(|| Error::OperationFailed("the total issuance would overflow".into()))?;
 
         // Every integer as 128 bits: the registry narrows it to the runtime's.
@@ -96,11 +125,13 @@ impl<'a> Dev<'a> {
 
     /// Build a block that lands `relay_blocks` relay chain blocks after the
     /// head, and never fewer than one. A runtime whose clock is the relay
-    /// chain sees that much time pass, [`SLOT_DURATION_MS`] a block.
+    /// chain sees that much time pass, [`SLOT_DURATION_MS`] a block. A jump
+    /// already asked of the fork with `time_travel` is added to it.
     ///
     /// What the runtime does with a long gap is its own: a scheduler that
-    /// follows the relay chain serves the skipped agendas over the next
-    /// blocks and may fill them meanwhile, so build those before submitting.
+    /// follows the relay chain serves the skipped agendas some per block, so
+    /// what was scheduled inside the gap runs over the following blocks, not
+    /// in this one.
     ///
     /// [`SLOT_DURATION_MS`]: crate::fork::SLOT_DURATION_MS
     pub fn advance(&self, relay_blocks: u32) -> Result<()> {
@@ -121,6 +152,36 @@ impl<'a> Dev<'a> {
             .pallet_by_name(pallet)
             .ok_or_else(|| Error::PalletNotFound(pallet.into()))?;
         StorageKey::build_with_registry(&self.metadata.registry, meta, item, keys)
+    }
+
+    /// Whether the value of `System.Account` has the `data` of
+    /// pallet-balances: a struct, where a runtime without it has a unit.
+    fn keeps_balances(&self, info: TypeId) -> bool {
+        let registry = &self.metadata.registry;
+        let Some(TypeDef::Struct(fields)) = registry.resolve(info) else {
+            return false;
+        };
+        fields
+            .iter()
+            .find(|field| field.name == "data")
+            .is_some_and(|data| matches!(registry.resolve(data.ty), Some(TypeDef::Struct(_))))
+    }
+
+    /// Whether `value` fits the unsigned integer type `ty`.
+    fn fits(&self, mut ty: TypeId, value: u128) -> bool {
+        let registry = &self.metadata.registry;
+        let bits = loop {
+            match registry.resolve(ty) {
+                Some(TypeDef::StructNewType(inner)) => ty = inner,
+                Some(TypeDef::U8) => break 8,
+                Some(TypeDef::U16) => break 16,
+                Some(TypeDef::U32) => break 32,
+                Some(TypeDef::U64) => break 64,
+                Some(TypeDef::U128) => break 128,
+                _ => return false,
+            }
+        };
+        value <= u128::MAX >> (128 - bits)
     }
 
     fn read(&self, entry: &StorageKey) -> Option<alloc::vec::Vec<u8>> {
