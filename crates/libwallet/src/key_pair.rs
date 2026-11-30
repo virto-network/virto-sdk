@@ -268,6 +268,12 @@ pub mod any {
     impl Signature for AnySignature {}
 }
 
+/// The sr25519 key pair, for a caller that knows its algorithm and does not
+/// go through [`any::Pair`].
+///
+/// [`Pair`](sr25519::Pair) is schnorrkel's own key pair. Unlike the other
+/// pairs it can be cloned, its secret key is a public field, and its `Debug`
+/// output is the secret key: never log one.
 #[cfg(feature = "sr25519")]
 pub mod sr25519 {
     use super::{derive::Junction, Bytes, Derive, Signer};
@@ -436,13 +442,15 @@ pub mod sr25519 {
     }
 }
 
+/// The ed25519 key pair, for a caller that knows its algorithm and does not
+/// go through [`any::Pair`].
 #[cfg(feature = "ed25519")]
 pub mod ed25519 {
     use super::{Bytes, Signer};
     use zeroize::Zeroize;
 
-    pub const SEED_LEN: usize = 32;
-    pub const SIG_LEN: usize = 64;
+    pub(super) const SEED_LEN: usize = 32;
+    pub(super) const SIG_LEN: usize = 64;
     pub type Public = Bytes<32>;
     pub type Signature = Bytes<SIG_LEN>;
 
@@ -517,14 +525,16 @@ pub mod ed25519 {
     }
 }
 
+/// The secp256k1 key pair, for a caller that knows its algorithm and does
+/// not go through [`any::Pair`].
 #[cfg(feature = "secp256k1")]
 pub mod secp256k1 {
     use super::{Bytes, Signer};
     use k256::ecdsa::{self, signature::hazmat::PrehashVerifier};
     use zeroize::Zeroize;
 
-    pub const SEED_LEN: usize = 32;
-    pub const SIG_LEN: usize = 65; // r(32) + s(32) + recovery_id(1)
+    pub(super) const SEED_LEN: usize = 32;
+    pub(super) const SIG_LEN: usize = 65; // r(32) + s(32) + recovery_id(1)
     pub type Public = Bytes<33>; // compressed public key
     pub type Signature = Bytes<SIG_LEN>;
 

@@ -39,8 +39,6 @@ use arrayvec::ArrayVec;
 use core::fmt;
 
 pub use key_pair::{any, Derive, Pair, Public, Signature, Signer, SigningError};
-/// Typed key pairs, for a caller that knows its algorithm and does not want
-/// to go through [`any::Pair`].
 #[cfg(feature = "ed25519")]
 pub use key_pair::ed25519;
 #[cfg(feature = "secp256k1")]
