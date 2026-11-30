@@ -629,6 +629,109 @@ fn test_compact_serialization_modes() {
 }
 
 #[test]
+fn a_compact_integer_is_read_at_every_width() {
+    use codec::Compact;
+
+    let (id, reg) = register(&Compact(0u128));
+    for value in [
+        0,
+        63,
+        64,
+        16_383,
+        16_384,
+        (1 << 30) - 1,
+        1 << 30,
+        u128::from(u32::MAX),
+        u128::from(u64::MAX),
+        18_446_744_073_709_551_615_007,
+        u128::MAX,
+    ] {
+        let data = Compact(value).encode();
+        let v = Value::new(&data, id, &reg);
+        assert_eq!(v.as_compact(), Some(value));
+        assert_eq!(crate::to_text(&v).unwrap(), value.to_string());
+        assert_eq!(v.to_string(), value.to_string());
+        assert_eq!(serde_json::to_string(&v).unwrap(), value.to_string());
+        // A `serde_json::Value` holds no more than 64 bits.
+        assert_eq!(to_value(&v).is_ok(), u64::try_from(value).is_ok());
+    }
+
+    // Not a compact type, a truncated one, and one wider than 128 bits.
+    let (plain, plain_reg) = register(&7u32);
+    assert_eq!(
+        Value::new(&[7, 0, 0, 0], plain, &plain_reg).as_compact(),
+        None
+    );
+    assert_eq!(Value::new(&[0b11, 1, 2], id, &reg).as_compact(), None);
+    let mut too_wide = vec![(13 << 2) | 0b11];
+    too_wide.extend([1; 17]);
+    assert_eq!(Value::new(&too_wide, id, &reg).as_compact(), None);
+}
+
+#[test]
+fn bytes_are_read_without_their_length() {
+    #[derive(Encode, TypeInfo)]
+    struct Returned {
+        flags: u32,
+        data: Vec<u8>,
+        hash: [u8; 4],
+        words: Vec<u16>,
+    }
+    let input = Returned {
+        flags: 1,
+        data: vec![9; 70],
+        hash: [1, 2, 3, 4],
+        words: vec![5, 6],
+    };
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data, id, &reg);
+
+    assert_eq!(v.field("data").unwrap().as_bytes(), Some(&[9u8; 70][..]));
+    assert_eq!(
+        v.field("hash").unwrap().as_bytes(),
+        Some(&[1u8, 2, 3, 4][..])
+    );
+    assert_eq!(v.field("words").unwrap().as_bytes(), None);
+    assert_eq!(v.field("flags").unwrap().as_bytes(), None);
+
+    let empty: Vec<u8> = Vec::new();
+    let (id, reg) = register(&empty);
+    assert_eq!(Value::new(&[0], id, &reg).as_bytes(), Some(&[][..]));
+    // A length the data does not have.
+    assert_eq!(Value::new(&[3 << 2, 1], id, &reg).as_bytes(), None);
+}
+
+#[test]
+fn a_newtype_gives_the_value_it_wraps() {
+    #[derive(Encode, TypeInfo)]
+    struct Id([u8; 4]);
+    #[derive(Encode, TypeInfo)]
+    struct Amount(u64);
+    #[derive(Encode, TypeInfo)]
+    struct Transfer {
+        to: Id,
+        amount: Amount,
+    }
+    let input = Transfer {
+        to: Id([1, 2, 3, 4]),
+        amount: Amount(7),
+    };
+    let data = input.encode();
+    let (id, reg) = register(&input);
+    let v = Value::new(&data, id, &reg);
+
+    let to = v.field("to").unwrap();
+    assert_eq!(to.as_bytes(), None);
+    assert_eq!(to.inner().unwrap().as_bytes(), Some(&[1u8, 2, 3, 4][..]));
+    assert_eq!(
+        v.field("amount").unwrap().inner().unwrap().as_u64(),
+        Some(7)
+    );
+    assert!(v.inner().is_none());
+}
+
+#[test]
 fn test_option_none() -> Result<(), Error> {
     let input: Option<u32> = None;
     let data = input.encode();

@@ -254,6 +254,35 @@ impl<'a> Value<'a> {
         str::from_utf8(self.data.get(prefix..prefix + len)?).ok()
     }
 
+    /// The integer of a `Compact<_>` value, whatever its width.
+    pub fn as_compact(&self) -> Option<u128> {
+        matches!(self.ty()?, TypeDef::Compact(_)).then(|| ())?;
+        compact_value(self.data).ok()
+    }
+
+    /// The bytes of a `Vec<u8>` or a `[u8; N]`, without a length prefix. A
+    /// newtype around one, such as an account id, is read through
+    /// [`inner`](Self::inner) first.
+    pub fn as_bytes(&self) -> Option<&'a [u8]> {
+        let is_u8 = |ty| matches!(self.registry.resolve(ty), Some(TypeDef::U8));
+        match self.ty()? {
+            TypeDef::Bytes => {}
+            TypeDef::Sequence(ty) if is_u8(ty) => {}
+            TypeDef::Array(ty, len) if is_u8(ty) => return self.data.get(..len as usize),
+            _ => return None,
+        }
+        let (len, prefix) = sequence_size(self.data).ok()?;
+        self.data.get(prefix..prefix.checked_add(len)?)
+    }
+
+    /// The value a newtype struct wraps: one layer of it.
+    pub fn inner(&self) -> Option<Value<'a>> {
+        let TypeDef::StructNewType(ty) = self.ty()? else {
+            return None;
+        };
+        Some(Value::new(self.data, ty, self.registry))
+    }
+
     // type predicates
 
     pub fn is_u8(&self) -> bool {
@@ -648,8 +677,7 @@ impl Serialize for Value<'_> {
             TypeDef::I64 => ser.serialize_i64(data.get_i64_le()),
             TypeDef::I128 => ser.serialize_i128(data.get_i128_le()),
             TypeDef::Compact(_) => {
-                let (v, _) = sequence_size(data).map_err(S::Error::custom)?;
-                ser.serialize_u128(v as u128)
+                ser.serialize_u128(compact_value(data).map_err(S::Error::custom)?)
             }
             TypeDef::Bytes => {
                 let (len, s) = sequence_size(data).map_err(S::Error::custom)?;
@@ -839,6 +867,24 @@ fn compact_size(data: &[u8]) -> Result<usize, Error> {
         }
         _ => Err(Error::Eof),
     }
+}
+
+/// The integer a compact encoding holds, up to 128 bits. A length goes
+/// through [`sequence_size`], which has no use for more than a `usize`.
+pub(crate) fn compact_value(data: &[u8]) -> Result<u128, Error> {
+    let size = compact_size(data)?;
+    let bytes = data.get(..size).ok_or(Error::Eof)?;
+    let mut wide = [0u8; 16];
+    if size > 4 {
+        // The first byte holds only the count of the bytes that follow.
+        let digits = &bytes[1..];
+        wide.get_mut(..digits.len())
+            .ok_or_else(|| Error::BadInput("compact integer wider than 128 bits".into()))?
+            .copy_from_slice(digits);
+        return Ok(u128::from_le_bytes(wide));
+    }
+    wide[..size].copy_from_slice(bytes);
+    Ok(u128::from_le_bytes(wide) >> 2)
 }
 
 pub(crate) fn sequence_size(data: &[u8]) -> Result<(usize, usize), Error> {

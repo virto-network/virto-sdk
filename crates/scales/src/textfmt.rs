@@ -1,6 +1,6 @@
 use crate::error::Error;
 use crate::registry::*;
-use crate::value::{sequence_size, Cursor, Value};
+use crate::value::{compact_value, sequence_size, Cursor, Value};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
@@ -92,7 +92,7 @@ fn fmt_value(value: &Value<'_>, out: &mut impl Write, depth: usize) -> Result<()
             write_hex(bytes, out)?;
         }
         TypeDef::Compact(_) => {
-            let (val, _) = sequence_size(data)?;
+            let val = compact_value(data)?;
             write!(out, "{val}")?;
         }
         TypeDef::Tuple(tys) => {

@@ -38,6 +38,21 @@
 - `from_text` panicked when the text left after a value had a multi-byte
   character across its 40th byte.
 
+### Added
+
+- `Value::as_compact` reads the integer of a `Compact<_>`, `Value::as_bytes`
+  the bytes of a `Vec<u8>` or `[u8; N]` without their length, and
+  `Value::inner` the value a newtype struct wraps.
+
+### Fixed
+
+- A `Value` of a `Compact` type gave a serializer a truncated integer above
+  64 bits, and above 32 bits on 32-bit targets: it was read as a length. A
+  `Compact<u128>` balance came out wrong in text and JSON. Converting one
+  above 64 bits to a `serde_json::Value`, which cannot hold it, is now an
+  error instead of that wrong number.
+- `to_text` and `Display` printed a `Compact` the same truncated way.
+
 ## 1.2.0
 
 Serializing with type information is stricter and fixes several encodings,
