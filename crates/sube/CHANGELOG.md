@@ -83,6 +83,10 @@
 
 ### Fixed
 
+- A storage query whose key text cannot be encoded as the key's type fails
+  with `Error::Encode`. It used to be answered for another key, mostly an
+  empty one: `System/Account/hello`, hex that is not hex, a number out of
+  range.
 - Signed transactions could not be built from V14 metadata (what
   `Metadata_metadata` returns), which declares no address or signature type;
   they now fall back to `MultiAddress::Id` and `MultiSignature`.
