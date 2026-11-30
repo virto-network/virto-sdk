@@ -967,15 +967,16 @@ fn an_integer_cut_short_is_not_serialized() {
 fn a_sequence_longer_than_its_data_is_not_serialized() {
     // A length is given to the serializer before any element, and
     // `serde_json::Value` reserves memory for it.
+    const HUGE: u128 = (usize::MAX >> 2) as u128;
     let (id, reg) = register(&alloc::vec![1u32]);
     let mut data = alloc::vec![];
-    crate::compact_encode(1u128 << 62, &mut data);
+    crate::compact_encode(HUGE, &mut data);
     data.extend_from_slice(&[1, 0, 0, 0]);
     assert!(serde_json::to_value(Value::new(&data, id, &reg)).is_err());
 
     let reg = Registry::new(alloc::vec![TypeDefOwned::U8, TypeDefOwned::Map(0, 0)]);
     let mut data = alloc::vec![];
-    crate::compact_encode(1u128 << 62, &mut data);
+    crate::compact_encode(HUGE, &mut data);
     data.extend_from_slice(&[1, 2]);
     assert!(serde_json::to_value(Value::new(&data, 1, &reg)).is_err());
     // Keys that take no bytes do not make room for the values.
@@ -987,12 +988,73 @@ fn a_sequence_longer_than_its_data_is_not_serialized() {
     ]);
     assert!(serde_json::to_value(Value::new(&data, 2, &reg)).is_err());
     assert!(serde_json::to_value(Value::new(&data, 3, &reg)).is_err());
+}
 
-    // Elements that take no bytes are as many as the length says.
-    let units = alloc::vec![(), (), ()];
-    let (id, reg) = register(&units);
-    let json = serde_json::to_value(Value::new(&units.encode(), id, &reg)).unwrap();
+#[cfg(feature = "json")]
+#[test]
+fn elements_that_take_no_bytes_are_as_many_as_the_length_says() {
+    #[derive(Encode, TypeInfo, Clone)]
+    struct Unit;
+    #[derive(Encode, TypeInfo, Clone)]
+    struct Wrapped(Unit);
+    #[derive(Encode, TypeInfo, Clone)]
+    struct Empty {}
+    #[derive(Encode, TypeInfo, Clone)]
+    struct Both {
+        wrapped: Wrapped,
+        none: [alloc::string::String; 0],
+    }
+
+    fn three<T: Encode + TypeInfo + Clone + 'static>(element: T) {
+        let input = alloc::vec![element; 3];
+        let data = input.encode();
+        assert_eq!(data, [3 << 2]);
+        let (id, reg) = register(&input);
+        let value = Value::new(&data, id, &reg);
+        assert_eq!(value.size().unwrap(), 1);
+        let json = serde_json::to_value(&value).unwrap();
+        assert_eq!(json.as_array().unwrap().len(), 3);
+    }
+    three(());
+    three(Unit);
+    three(Wrapped(Unit));
+    three(Empty {});
+    three([0u8; 0]);
+    three([[0u32; 4]; 0]);
+    three::<[alloc::string::String; 0]>([]);
+    three(((), [(); 5], Wrapped(Unit)));
+    three(Both {
+        wrapped: Wrapped(Unit),
+        none: [],
+    });
+
+    // However deep the type that takes none is.
+    let mut types: alloc::vec::Vec<_> = (1..=40).map(TypeDefOwned::StructNewType).collect();
+    types.push(TypeDefOwned::StructUnit);
+    types.push(TypeDefOwned::Sequence(0));
+    types.push(TypeDefOwned::U8);
+    types.push(TypeDefOwned::Map(42, 0));
+    let reg = Registry::new(types);
+    let json = serde_json::to_value(Value::new(&[3 << 2], 41, &reg)).unwrap();
     assert_eq!(json.as_array().unwrap().len(), 3);
+    let json = serde_json::to_value(Value::new(&[2 << 2, 1, 2], 43, &reg)).unwrap();
+    assert_eq!(json.as_object().unwrap().len(), 2);
+}
+
+#[test]
+fn a_type_that_holds_another_many_times_is_looked_at_once() {
+    // Fifteen tuples, each of four of the next: a thousand million integers.
+    let mut types: alloc::vec::Vec<_> = (1..=15)
+        .map(|next| TypeDefOwned::Tuple(alloc::vec![next; 4]))
+        .collect();
+    types.push(TypeDefOwned::U8);
+    types.push(TypeDefOwned::Array(0, 1));
+    types.push(TypeDefOwned::Sequence(0));
+    let reg = Registry::new(types);
+    assert!(Value::new(&[], 16, &reg).size().is_err());
+    assert!(Value::new(&[1, 2, 3], 16, &reg).array_get(0).is_none());
+    #[cfg(feature = "json")]
+    assert!(serde_json::to_value(Value::new(&[1 << 2, 1, 2, 3], 17, &reg)).is_err());
 }
 
 #[cfg(feature = "json")]
@@ -1013,6 +1075,12 @@ fn text_and_bytes_are_as_long_as_they_say() {
     let (id, reg) = register(&bytes);
     let data = bytes.encode();
     assert!(serde_json::to_value(Value::new(&data[..2], id, &reg)).is_err());
+    let mut more = data.clone();
+    more.extend_from_slice(&[4, 5]);
+    assert_eq!(
+        serde_json::to_value(Value::new(&more, id, &reg)).unwrap(),
+        serde_json::json!([1, 2, 3])
+    );
 }
 
 #[cfg(feature = "json")]

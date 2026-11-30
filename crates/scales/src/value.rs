@@ -71,29 +71,60 @@ fn end_of(registry: &Registry, data: &[u8], at: usize, ty: TypeId) -> Result<usi
 /// measured, since two values of one type can differ in length, unless the
 /// type alone decides it.
 fn array_size(registry: &Registry, data: &[u8], ty: TypeId, len: u32) -> Result<usize, Error> {
-    match fixed_size(registry, ty, FIXED_DEPTH) {
+    match fixed_size(registry, ty, &mut { TYPES_LOOKED_AT }) {
         Some(size) => size.checked_mul(len as usize).ok_or(Error::Eof),
         None => (0..len).try_fold(0, |at, _| end_of(registry, data, at, ty)),
     }
 }
 
-/// How many types deep [`fixed_size`] looks.
-const FIXED_DEPTH: u8 = 16;
+/// How many types [`fixed_size`] and [`least_size`] look at before giving up.
+const TYPES_LOOKED_AT: u16 = 256;
 
 /// The size every value of `ty` has, when the type alone decides it: an
 /// integer, a `bool`, a `char`, a unit, or a newtype, array, tuple or struct
-/// of such types. A type nested deeper than `depth` is not looked into.
-fn fixed_size(registry: &Registry, ty: TypeId, depth: u8) -> Option<usize> {
-    let depth = depth.checked_sub(1)?;
-    let add = |size: usize, ty: TypeId| size.checked_add(fixed_size(registry, ty, depth)?);
+/// of such types. It gives up after `budget` types.
+fn fixed_size(registry: &Registry, ty: TypeId, budget: &mut u16) -> Option<usize> {
+    *budget = budget.checked_sub(1)?;
     match registry.resolve(ty)? {
-        TypeDef::StructNewType(inner) => fixed_size(registry, inner, depth),
-        TypeDef::Array(inner, len) => fixed_size(registry, inner, depth)?.checked_mul(len as usize),
-        TypeDef::Tuple(tys) | TypeDef::StructTuple(tys) => {
-            tys.iter().try_fold(0, |size, ty| add(size, *ty))
+        TypeDef::StructNewType(inner) => fixed_size(registry, inner, budget),
+        TypeDef::Array(_, 0) => Some(0),
+        TypeDef::Array(inner, len) => {
+            fixed_size(registry, inner, budget)?.checked_mul(len as usize)
         }
-        TypeDef::Struct(fields) => fields.iter().try_fold(0, |size, f| add(size, f.ty)),
+        TypeDef::Tuple(tys) | TypeDef::StructTuple(tys) => {
+            tys.iter().try_fold(0usize, |size, ty| {
+                size.checked_add(fixed_size(registry, *ty, budget)?)
+            })
+        }
+        TypeDef::Struct(fields) => fields.iter().try_fold(0usize, |size, f| {
+            size.checked_add(fixed_size(registry, f.ty, budget)?)
+        }),
         _ => leaf_size(registry, ty),
+    }
+}
+
+/// The fewest bytes a value of `ty` takes, and zero when it cannot tell.
+fn least_size(registry: &Registry, ty: TypeId, budget: &mut u16) -> usize {
+    let Some(left) = budget.checked_sub(1) else {
+        return 0;
+    };
+    *budget = left;
+    match registry.resolve(ty) {
+        None | Some(TypeDef::Array(_, 0)) => 0,
+        Some(TypeDef::StructNewType(inner)) => least_size(registry, inner, budget),
+        Some(TypeDef::Array(inner, len)) => {
+            least_size(registry, inner, budget).saturating_mul(len as usize)
+        }
+        Some(TypeDef::Tuple(tys) | TypeDef::StructTuple(tys)) => {
+            tys.iter().fold(0usize, |size, ty| {
+                size.saturating_add(least_size(registry, *ty, budget))
+            })
+        }
+        Some(TypeDef::Struct(fields)) => fields.iter().fold(0usize, |size, f| {
+            size.saturating_add(least_size(registry, f.ty, budget))
+        }),
+        // A length, a variant's index or a compact integer: a byte or more.
+        Some(_) => leaf_size(registry, ty).unwrap_or(1),
     }
 }
 
@@ -107,19 +138,15 @@ fn leaf_size(registry: &Registry, ty: TypeId) -> Option<usize> {
     .then(|| ty_size(registry, &[], ty).ok())?
 }
 
-/// Refuse a sequence of `len` elements of `ty` that `data` cannot hold: an
-/// element takes a byte or more, unless its type takes none. The length goes
-/// to a serializer before the elements, and one may reserve memory for it.
+/// Refuse a sequence of `len` elements of `ty` that `data` cannot hold, when
+/// an element is known to take a byte or more. The length goes to a
+/// serializer before the elements, and one may reserve memory for it.
 fn fits(registry: &Registry, data: &[u8], ty: TypeId, len: usize) -> Result<(), Error> {
-    let room = match fixed_size(registry, ty, FIXED_DEPTH) {
-        Some(0) => return Ok(()),
-        Some(size) => data.len() / size,
-        None => data.len(),
-    };
-    if len > room {
-        return Err(Error::Eof);
+    match least_size(registry, ty, &mut { TYPES_LOOKED_AT }) {
+        0 => Ok(()),
+        least if len > data.len() / least => Err(Error::Eof),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// A container for SCALE encoded data that can serialize types directly
