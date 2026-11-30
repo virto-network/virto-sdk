@@ -259,40 +259,98 @@ pub enum TransactionValidity {
     Invalid(String),
 }
 
+/// Why the runtime refuses a transaction: `sp_runtime`'s
+/// `TransactionValidityError`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ValidityError {
+    Invalid(InvalidTransaction),
+    Unknown(UnknownTransaction),
+}
+
+/// `sp_runtime`'s `InvalidTransaction`: the transaction can never be valid
+/// as it is, or not at this block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InvalidTransaction {
+    Call,
+    Payment,
+    Future,
+    Stale,
+    BadProof,
+    AncientBirthBlock,
+    ExhaustsResources,
+    Custom(u8),
+    BadMandatory,
+    MandatoryValidation,
+    BadSigner,
+    IndeterminateImplicit,
+    UnknownOrigin,
+}
+
+/// `sp_runtime`'s `UnknownTransaction`: the runtime cannot tell whether the
+/// transaction is valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnknownTransaction {
+    CannotLookup,
+    NoUnsignedValidator,
+    Custom(u8),
+}
+
+impl ValidityError {
+    /// Reads an encoded `TransactionValidityError`; `None` for an encoding
+    /// this version does not know.
+    pub fn decode(encoded: &[u8]) -> Option<Self> {
+        use InvalidTransaction as I;
+        use UnknownTransaction as U;
+        let (kind, rest) = encoded.split_first()?;
+        let (variant, rest) = rest.split_first()?;
+        Some(match (kind, variant) {
+            (0, 0) => Self::Invalid(I::Call),
+            (0, 1) => Self::Invalid(I::Payment),
+            (0, 2) => Self::Invalid(I::Future),
+            (0, 3) => Self::Invalid(I::Stale),
+            (0, 4) => Self::Invalid(I::BadProof),
+            (0, 5) => Self::Invalid(I::AncientBirthBlock),
+            (0, 6) => Self::Invalid(I::ExhaustsResources),
+            (0, 7) => Self::Invalid(I::Custom(*rest.first()?)),
+            (0, 8) => Self::Invalid(I::BadMandatory),
+            (0, 9) => Self::Invalid(I::MandatoryValidation),
+            (0, 10) => Self::Invalid(I::BadSigner),
+            (0, 11) => Self::Invalid(I::IndeterminateImplicit),
+            (0, 12) => Self::Invalid(I::UnknownOrigin),
+            (1, 0) => Self::Unknown(U::CannotLookup),
+            (1, 1) => Self::Unknown(U::NoUnsignedValidator),
+            (1, 2) => Self::Unknown(U::Custom(*rest.first()?)),
+            _ => return None,
+        })
+    }
+}
+
+/// As the runtime names it, e.g. `Invalid::Payment` or `Unknown::Custom(3)`.
+impl core::fmt::Display for ValidityError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Invalid(InvalidTransaction::Custom(code)) => {
+                write!(f, "Invalid::Custom({code})")
+            }
+            Self::Unknown(UnknownTransaction::Custom(code)) => {
+                write!(f, "Unknown::Custom({code})")
+            }
+            Self::Invalid(invalid) => write!(f, "Invalid::{invalid:?}"),
+            Self::Unknown(unknown) => write!(f, "Unknown::{unknown:?}"),
+        }
+    }
+}
+
 /// Names an encoded `sp_runtime::TransactionValidityError`, followed by its
 /// hex, e.g. `Invalid::Payment (0x0001)`; unknown encodings are only hex.
 pub fn describe_validity_error(encoded: &[u8]) -> String {
-    const INVALID: &[&str] = &[
-        "Call",
-        "Payment",
-        "Future",
-        "Stale",
-        "BadProof",
-        "AncientBirthBlock",
-        "ExhaustsResources",
-        "Custom",
-        "BadMandatory",
-        "MandatoryValidation",
-        "BadSigner",
-        "IndeterminateImplicit",
-        "UnknownOrigin",
-    ];
-    const UNKNOWN: &[&str] = &["CannotLookup", "NoUnsignedValidator", "Custom"];
     let hex = to_hex(encoded);
-    let (kind, variants) = match encoded.first() {
-        Some(0) => ("Invalid", INVALID),
-        Some(1) => ("Unknown", UNKNOWN),
-        _ => return hex,
-    };
-    let Some(name) = encoded
-        .get(1)
-        .and_then(|&index| variants.get(usize::from(index)))
-    else {
-        return hex;
-    };
-    match (*name, encoded.get(2)) {
-        ("Custom", Some(code)) => format!("{kind}::Custom({code}) ({hex})"),
-        _ => format!("{kind}::{name} ({hex})"),
+    match ValidityError::decode(encoded) {
+        Some(error) => format!("{error} ({hex})"),
+        None => hex,
     }
 }
 
@@ -557,6 +615,38 @@ where
     })
 }
 
+/// `Utility.batch_all` of `calls`: the chain applies all of them, in order,
+/// or none. The batch is one call, so it is signed and paid for once.
+///
+/// What goes in a batch is the runtime's to say: an empty one is included
+/// and pays its fee, and a `batch_all` inside another fails for a signed
+/// origin.
+pub fn prepare_batch_all(meta: &Metadata, calls: &[PreparedCall]) -> Result<PreparedCall> {
+    const PALLET: &str = "Utility";
+    const CALL: &str = "batch_all";
+    let pallet = meta
+        .pallet_by_name(PALLET)
+        .ok_or_else(|| Error::PalletNotFound(PALLET.into()))?;
+    let variant = match pallet.calls_ty.and_then(|ty| meta.registry.resolve(ty)) {
+        Some(scales::TypeDef::Variant(calls)) => calls.variants().find(|v| v.name() == CALL),
+        _ => None,
+    }
+    .ok_or(Error::CallNotFound)?;
+    let count =
+        u32::try_from(calls.len()).map_err(|_| Error::Encode("too many calls to batch".into()))?;
+    // Its only argument is `calls: Vec<RuntimeCall>`.
+    let mut bytes = vec![pallet.index, variant.index()];
+    Compact(count).encode_to(&mut bytes);
+    for call in calls {
+        bytes.extend_from_slice(&call.bytes);
+    }
+    Ok(PreparedCall {
+        pallet: pallet.name.clone(),
+        call: CALL.into(),
+        bytes,
+    })
+}
+
 /// Sign and encode a prepared call without submitting it.
 pub async fn build_transaction(
     chain: &mut (impl Backend + ?Sized),
@@ -721,6 +811,47 @@ mod tests {
         assert_eq!(describe_validity_error(&[]), "0x");
     }
 
+    #[test]
+    fn validity_errors_are_read_by_variant() {
+        use InvalidTransaction as I;
+        let invalid = [
+            I::Call,
+            I::Payment,
+            I::Future,
+            I::Stale,
+            I::BadProof,
+            I::AncientBirthBlock,
+            I::ExhaustsResources,
+            I::Custom(9),
+            I::BadMandatory,
+            I::MandatoryValidation,
+            I::BadSigner,
+            I::IndeterminateImplicit,
+            I::UnknownOrigin,
+        ];
+        for (index, expected) in (0u8..).zip(invalid) {
+            assert_eq!(
+                ValidityError::decode(&[0, index, 9]),
+                Some(ValidityError::Invalid(expected))
+            );
+        }
+        assert_eq!(
+            ValidityError::decode(&[1, 1]),
+            Some(ValidityError::Unknown(
+                UnknownTransaction::NoUnsignedValidator
+            ))
+        );
+        assert_eq!(
+            ValidityError::decode(&[1, 2, 4]),
+            Some(ValidityError::Unknown(UnknownTransaction::Custom(4)))
+        );
+        // A custom error without its code, and what this version does not know.
+        assert_eq!(ValidityError::decode(&[0, 7]), None);
+        assert_eq!(ValidityError::decode(&[0, 13]), None);
+        assert_eq!(ValidityError::decode(&[2, 0]), None);
+        assert_eq!(ValidityError::decode(&[0]), None);
+    }
+
     fn test_ctx() -> ChainContext {
         ChainContext {
             spec_version: 100,
@@ -732,6 +863,33 @@ mod tests {
             mortality: Mortality::Mortal { period: 64 },
             tip: 0,
         }
+    }
+
+    #[test]
+    fn a_batch_is_the_count_of_its_calls_and_then_the_calls() {
+        let meta = Metadata::from_bytes(include_bytes!("../tests/fixtures/kreivo.scale")).unwrap();
+        let first = prepare_call(&meta, "system/remark", &Text("(remark:0x01)")).unwrap();
+        let second = prepare_call(&meta, "system/remark", &Text("(remark:0x0203)")).unwrap();
+        // The indices of the call, as the general encoder writes them.
+        let empty = prepare_call(
+            &meta,
+            "utility/batch_all",
+            &DynValue::obj(&[("calls", DynValue::Seq(Vec::new()))]),
+        )
+        .unwrap();
+        assert_eq!(empty.bytes.len(), 3);
+
+        let batch = prepare_batch_all(&meta, &[first.clone(), second.clone()]).unwrap();
+        assert_eq!(
+            (batch.pallet.as_str(), batch.call.as_str()),
+            ("Utility", "batch_all")
+        );
+        let mut expected = empty.bytes[..2].to_vec();
+        expected.push(2 << 2);
+        expected.extend(first.bytes);
+        expected.extend(second.bytes);
+        assert_eq!(batch.bytes, expected);
+        assert_eq!(prepare_batch_all(&meta, &[]).unwrap().bytes, empty.bytes);
     }
 
     #[test]
