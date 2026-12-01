@@ -7,6 +7,18 @@
   `secp256k1`, each with its `Pair`, `Public` and `Signature`, for a caller
   that knows its algorithm.
 
+### Fixed
+
+- The `Pass` and `OSKeyring` stores made with a language wrote a new phrase
+  over the stored one whenever reading it failed, for instance with the GPG
+  key away or the agent locked, so the accounts of the old phrase were lost.
+  A phrase is now generated only when the store has no entry, and `Pass`
+  refuses to write one where a file already is. Any other failure to read is
+  the error it was without a language.
+- `Pass` finds an entry by its whole name. It used to take the only entry
+  whose name contained the one asked for, so `ali` unlocked `alice`, and it
+  answered `AmbiguousMatch`, not `NotFound`, when there was none.
+
 ### Breaking changes
 
 - `sr25519::Pair`, the payload of `any::Pair::Sr25519`, is a type of its own

@@ -77,6 +77,10 @@ name = "sr25519"
 required-features = ["sr25519", "rand"]
 
 [[test]]
+name = "vault_pass"
+required-features = ["std", "vault_pass"]
+
+[[test]]
 name = "golden_vectors"
 required-features = ["std", "substrate", "ethereum", "bitcoin", "solana", "cosmos", "vault_simple"]
 

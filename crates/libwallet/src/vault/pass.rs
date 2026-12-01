@@ -3,7 +3,7 @@ use core::marker::PhantomData;
 use crate::Language;
 use prs_lib::{
     crypto::{self, IsContext, Proto},
-    store::{FindSecret, Store},
+    store::Store,
     Plaintext,
 };
 
@@ -20,6 +20,9 @@ pub struct Pass<Id> {
 const DEFAULT_DIR: &str = "libwallet_accounts/";
 
 impl<Id> Pass<Id> {
+    /// A store at `store_path`. With a language, unlocking an account that
+    /// has no entry writes one with a new phrase in that language; an entry
+    /// that is there and cannot be read is an error and is left as it is.
     pub fn new<P: AsRef<str>>(store_path: P, lang: impl Into<Option<Language>>) -> Self {
         let store = Store::open(store_path).unwrap();
 
@@ -32,6 +35,8 @@ impl<Id> Pass<Id> {
         }
     }
 
+    /// The entry to use, `default` when none is named. An entry is found by
+    /// its whole name.
     pub fn account(mut self, name: &str) -> Self {
         let mut buf = arrayvec::ArrayString::new();
         let len = name.len().min(32);
@@ -43,11 +48,13 @@ impl<Id> Pass<Id> {
     fn load_entropy(&mut self) -> Result<(), Error> {
         let account = self.account.as_deref().unwrap_or("default");
 
-        let stored = self.get_phrase(account).or_else(|err| {
-            self.auto_generate
-                .ok_or(err)
-                .and_then(|l| self.generate_phrase(account, l))
-        })?;
+        // Only an entry that is not there is made: one that cannot be read,
+        // for a key that is missing or an agent that is locked, still holds
+        // a secret.
+        let stored = match (self.get_phrase(account), self.auto_generate) {
+            (Err(Error::NotFound), Some(language)) => self.generate_phrase(account, language)?,
+            (stored, _) => stored?,
+        };
 
         if let Some(raw) = crate::chain::decode_raw_secret(&stored) {
             self.entropy = Some(zeroize::Zeroizing::new(raw));
@@ -63,19 +70,15 @@ impl<Id> Pass<Id> {
     }
 
     fn get_phrase(&self, account: &str) -> Result<String, Error> {
-        let mut secret_path = String::from(DEFAULT_DIR);
-        secret_path.push_str(account);
-
-        let secret = match self.store.find(Some(secret_path)) {
-            FindSecret::Exact(secret) => Some(secret),
-            FindSecret::Many(secrets) if secrets.len() == 1 => secrets.into_iter().next(),
-            FindSecret::Many(_) => return Err(Error::AmbiguousMatch),
-        };
-
-        let secret = secret.ok_or(Error::NotFound)?;
+        // The file `upsert` and `generate_phrase` write, and no other: an
+        // entry is found by its whole name.
+        let path = self.secret_path(account, false)?;
+        if !is_there(&path)? {
+            return Err(Error::NotFound);
+        }
         let plaintext = crypto::context(&crypto::Config::from(Proto::Gpg))
             .map_err(|_e| Error::Decrypt)?
-            .decrypt_file(&secret.path)
+            .decrypt_file(&path)
             .map_err(|_e| Error::Decrypt)?;
 
         plaintext
@@ -114,29 +117,26 @@ impl<Id> Pass<Id> {
         })
     }
 
+    /// Write a new phrase as the account's entry, which must not exist.
     #[cfg(all(feature = "rand", feature = "mnemonic"))]
     fn generate_phrase(&self, account: &str, lang: Language) -> Result<String, Error> {
+        if is_there(&self.secret_path(account, false)?)? {
+            return Err(Error::Store);
+        }
         let phrase = crate::util::gen_phrase(&mut rand_core::OsRng, lang);
-
-        let mut secret_path = String::from(DEFAULT_DIR);
-        secret_path.push_str(account);
-        let secret_path = self
-            .store
-            .normalize_secret_path(secret_path, None, true)
-            .map_err(|_| Error::Encrypt)?;
-
-        let plaintext = Plaintext::from(phrase.to_string());
-
-        crypto::context(&crypto::Config::from(Proto::Gpg))
-            .map_err(|_| Error::Encrypt)?
-            .encrypt_file(
-                &self.store.recipients().map_err(|_| Error::Encrypt)?,
-                plaintext,
-                &secret_path,
-            )
-            .map_err(|_| Error::Encrypt)?;
-
+        self.atomic_upsert(account, phrase.to_string())?;
         Ok(phrase.phrase().to_string())
+    }
+}
+
+/// Whether something is at `path`, be it a link to a file that is away. Only
+/// an answer that nothing is there says so: a directory that cannot be read
+/// is an error.
+fn is_there(path: &std::path::Path) -> Result<bool, Error> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Error::Store),
     }
 }
 
@@ -144,6 +144,7 @@ impl<Id> Pass<Id> {
 pub enum Error {
     Store,
     NotFound,
+    /// No longer returned: an entry is found by its whole name.
     AmbiguousMatch,
     SecretPath,
     Encrypt,
