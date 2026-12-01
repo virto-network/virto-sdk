@@ -227,27 +227,33 @@ fn secp256k1_signs_a_digest_only() {
 }
 
 /// A Substrate chain takes an ECDSA signature over the blake2-256 hash of
-/// the message. For the key of the seed of sevens and the message `MSG`,
-/// this is the signature `sp_core::ecdsa::Pair::sign` of sp-core 38.1.0
-/// makes, and the hash is `b2sum -l 256` of the message.
+/// the message. For the key of the seed of sevens these are the signatures
+/// `sp_core::ecdsa::Pair::sign` of sp-core 38.1.0 makes of `MSG` and of `MSG`
+/// followed by `0`, whose last bytes, the recovery ids, differ. Each hash is
+/// `b2sum -l 256` of its message.
 #[test]
 fn secp256k1_signs_as_substrate_does() {
     use libwallet::{secp256k1, Pair};
-    let digest = "b5a13c42ee8b2dbccdd0fc9f2597e88e9b55f70e5f05def8558ae9de17fb57fb";
-    let digest: Vec<u8> = (0..32)
-        .map(|byte| u8::from_str_radix(&digest[2 * byte..2 * byte + 2], 16).unwrap())
-        .collect();
     let pair = <secp256k1::Pair as Pair>::from_bytes(&[7; 32]).unwrap();
     check(
         "substrate ecdsa pub",
         &hex(pair.public()),
         "02989c0b76cb563971fdc9bef31ec06c3560f3249d6ee9e5d83c57625596e05f6f",
     );
-    smol::block_on(async {
-        check(
-            "substrate ecdsa sig",
-            &hex(pair.sign_msg(&digest).await.unwrap()),
+    for (digest, signature) in [
+        (
+            "b5a13c42ee8b2dbccdd0fc9f2597e88e9b55f70e5f05def8558ae9de17fb57fb",
             "3e79e2610cdbb06e63ec51ab2f362d82ad7fa8d7022e9b883174e3f25b99be853e5d37304d3a0e9103282ecda7046d33033752d858a8739e0e5c0fba564be85e00",
-        );
-    });
+        ),
+        (
+            "6a37f6e9cd70e56d2147f57752c4948ff3fa3443316e6827a49c38ee1d0db925",
+            "1e69ae08ed050bce060234c08345e50a85e006d62f9660a631557a0c41381cce1c10a2c14393d94751a26bc8980a7be573ec82833baa93cae9b95601210bd2df01",
+        ),
+    ] {
+        let digest: Vec<u8> = (0..32)
+            .map(|byte| u8::from_str_radix(&digest[2 * byte..2 * byte + 2], 16).unwrap())
+            .collect();
+        let signed = smol::block_on(pair.sign_msg(&digest)).unwrap();
+        check("substrate ecdsa sig", &hex(signed), signature);
+    }
 }

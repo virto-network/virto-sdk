@@ -27,6 +27,12 @@ use sube::{DynValue, Error, Result};
 /// Substrate-key device provider used for both registration and direct
 /// authentication. The public key is explicit because libwallet's generic
 /// signer trait intentionally does not require exporting it.
+///
+/// The signer of an [`SignatureType::Ecdsa`] device is given the blake2-256
+/// hash of the message, which the runtime verifies that signature against,
+/// and must sign those 32 bytes as they are: libwallet's secp256k1 pair
+/// does. A signer that hashes what it is given is not for this type; sign
+/// with it apart and use [`key`].
 pub struct WalletDevice<'a, S: libwallet::Signer> {
     signer: &'a S,
     public_key: Vec<u8>,
