@@ -10,6 +10,7 @@ lint:
 test:
     cargo test --features std,substrate,ethereum,bitcoin,solana,cosmos,vault_simple
     cargo test --no-default-features --features sr25519,rand
+    cargo test --no-default-features --features sr25519
     # The pass store. Its test of a real store needs gpg, and makes its own
     # GnuPG home and store in a temporary directory.
     cargo test --features std,vault_pass --lib vault::pass

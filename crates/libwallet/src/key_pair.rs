@@ -48,6 +48,9 @@ pub enum SigningError {
     NotADigest,
     /// A hardware signer (Ledger, Trezor) returned an error.
     Hardware(arrayvec::ArrayString<64>),
+    /// The signature needs randomness and the build has no source of it:
+    /// sr25519 signs only with the `rand` feature.
+    NoRandomness,
 }
 
 impl core::fmt::Display for SigningError {
@@ -57,6 +60,9 @@ impl core::fmt::Display for SigningError {
             SigningError::NoAccount => write!(f, "No account available"),
             SigningError::NotADigest => write!(f, "Not a digest of the length the key signs"),
             SigningError::Hardware(msg) => write!(f, "{}", msg),
+            SigningError::NoRandomness => {
+                write!(f, "No randomness to sign with: libwallet needs its `rand` feature")
+            }
         }
     }
 }
@@ -279,7 +285,7 @@ pub mod sr25519 {
     use super::{derive::Junction, Bytes, Derive, Signer};
     use schnorrkel::{
         derive::{ChainCode, Derivation},
-        signing_context, ExpansionMode, Keypair, MiniSecretKey, SecretKey, MINI_SECRET_KEY_LENGTH,
+        ExpansionMode, Keypair, MiniSecretKey, SecretKey, MINI_SECRET_KEY_LENGTH,
     };
     use zeroize::{Zeroize, Zeroizing};
 
@@ -324,9 +330,22 @@ pub mod sr25519 {
             "sr25519"
         }
 
+        /// Signs with a nonce that takes randomness from the system, which
+        /// the `rand` feature provides. Without it this is
+        /// [`SigningError::NoRandomness`](super::SigningError::NoRandomness).
         async fn sign_msg(&self, msg: impl AsRef<[u8]>) -> Result<Self::Signature, super::SigningError> {
-            let context = signing_context(SIGNING_CTX);
-            Ok(self.keypair.sign(context.bytes(msg.as_ref())).to_bytes())
+            // schnorrkel panics when it has no system randomness, and has it
+            // through this feature.
+            #[cfg(feature = "rand")]
+            {
+                let context = schnorrkel::signing_context(SIGNING_CTX);
+                Ok(self.keypair.sign(context.bytes(msg.as_ref())).to_bytes())
+            }
+            #[cfg(not(feature = "rand"))]
+            {
+                let _ = msg;
+                Err(super::SigningError::NoRandomness)
+            }
         }
 
         async fn verify(&self, msg: impl AsRef<[u8]>, sig: impl AsRef<[u8]>) -> bool {
@@ -415,6 +434,21 @@ pub mod sr25519 {
                 let signature = Signer::sign_msg(&pair, b"a message").await.unwrap();
                 assert!(Signer::verify(&pair, b"a message", signature).await);
                 assert!(!Signer::verify(&pair, b"another message", signature).await);
+            });
+        }
+
+        /// Without `rand` there is nothing to sign with, which is an error
+        /// and not schnorrkel's panic. Deriving needs no randomness.
+        #[test]
+        #[cfg(not(feature = "rand"))]
+        fn signing_without_randomness_is_an_error() {
+            use crate::{Signer, SigningError};
+            let pair: super::Pair = Pair::from_bytes(&[7; 32]).unwrap();
+            let child = pair.derive("//hard/soft");
+            assert_ne!(child.public(), pair.public());
+            smol::block_on(async {
+                let signed = Signer::sign_msg(&pair, b"a message").await;
+                assert!(matches!(signed, Err(SigningError::NoRandomness)));
             });
         }
 

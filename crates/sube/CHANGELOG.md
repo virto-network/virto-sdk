@@ -109,6 +109,14 @@
   valid on a chain. A signer that hashes what it is given, as sp-core's pair
   does, signed validly and now signs the hash of the hash: such a signer is
   not for this scheme.
+- With the `libwallet` feature, `ws`, `wss` and `smoldot-std` turn on
+  libwallet's `rand` feature, which an sr25519 pair needs to sign. With `ws`
+  or `wss` and without it the first signature panicked, and sube's own tests
+  did not show it, since they turn the feature on themselves. A build with
+  another backend turns it on itself, and gets libwallet's
+  `SigningError::NoRandomness` from signing until it does. So does a build
+  that uses a libwallet pair with `smoldot-std` and without this feature: it
+  signed, with the randomness smoldot turns on in schnorrkel.
 - A storage query whose key text cannot be encoded as the key's type fails
   with `Error::Encode`. It used to be answered for another key, mostly an
   empty one: `System/Account/hello`, hex that is not hex, a number out of

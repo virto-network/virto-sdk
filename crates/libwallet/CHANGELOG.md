@@ -60,6 +60,12 @@
   which gives the old key. Two kinds of name have no such path: one in which
   a character lies across the 31st and 32nd bytes, and one whose first 31
   bytes read as a number. The `sr25519` feature now depends on `blake2`.
+- Signing with an sr25519 pair in a build without the `rand` feature is the
+  new `SigningError::NoRandomness`; it was a panic inside schnorrkel. The
+  default features are such a build. A build that turned on schnorrkel's
+  `getrandom` feature itself, or had it from another crate, and not `rand`,
+  signed and now has to turn `rand` on. Code that matches every variant of
+  `SigningError` has one more.
 
 ## 0.4.0
 
