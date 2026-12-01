@@ -30,8 +30,8 @@
   `NotFound`, when there was none. A vault made with a language now writes a
   new entry for such a name, where it read the other one. A `$VAR` in a name
   is no longer expanded when writing. A name with a part that is `..`, such
-  as `../alice`, is `Error::SecretPath`, and one that ends in `/` or `/.`,
-  which could not be written, is the entry of the name before it.
+  as `../alice`, is `Error::SecretPath`, and one that ends in `/`, which
+  could not be written, is the entry of the name before it.
 - `sr25519::Pair`, the payload of `any::Pair::Sr25519`, is a type of its own
   and no longer `schnorrkel::Keypair`. It is made from a seed or derived from
   another pair: a schnorrkel key pair or an expanded secret key cannot be
