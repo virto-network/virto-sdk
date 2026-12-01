@@ -104,8 +104,11 @@
 
 - `LibwalletSigner` with `SignatureScheme::Ecdsa` gives the signer the
   blake2-256 hash of the payload, which a chain verifies an ECDSA signature
-  against. It gave the payload, of which libwallet's secp256k1 pair signed
-  the first 32 bytes: no such signature was valid on a chain.
+  against, to sign as it is. It gave the payload, of which libwallet's
+  secp256k1 pair signed the first 32 bytes: no signature of that pair was
+  valid on a chain. A signer that hashes what it is given, as sp-core's pair
+  does, signed validly and now signs the hash of the hash: such a signer is
+  not for this scheme.
 - A storage query whose key text cannot be encoded as the key's type fails
   with `Error::Encode`. It used to be answered for another key, mostly an
   empty one: `System/Account/hello`, hex that is not hex, a number out of

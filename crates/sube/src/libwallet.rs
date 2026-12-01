@@ -11,6 +11,11 @@ use libwallet::Signer as WalletSigner;
 pub enum SignatureScheme {
     Sr25519,
     Ed25519,
+    /// The signer is given the blake2-256 hash of the payload, which is
+    /// what a chain verifies an ECDSA signature against, and must sign those
+    /// 32 bytes as they are, without hashing them: libwallet's secp256k1
+    /// pair does. A signer that hashes what it is given makes a signature
+    /// the chain refuses.
     Ecdsa,
 }
 
@@ -58,8 +63,8 @@ impl<S: WalletSigner> Signer for LibwalletSigner<S> {
 
     async fn sign(&self, data: impl AsRef<[u8]>) -> Result<Self::Signature> {
         // A chain verifies an ECDSA signature against the blake2-256 hash of
-        // what was signed, and a secp256k1 signer signs the digest it is
-        // given. The other schemes sign the message.
+        // what was signed, and the signer of that scheme signs the digest it
+        // is given. The other schemes sign the message.
         let digest;
         let data = match self.scheme {
             SignatureScheme::Ecdsa => {

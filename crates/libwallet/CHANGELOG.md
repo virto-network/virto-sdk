@@ -22,11 +22,11 @@
 - A secp256k1 pair, and so the Ethereum, Bitcoin and Cosmos signers, signs
   and verifies a digest of 32 bytes and nothing else. `sign_msg` with any
   other length is the new `SigningError::NotADigest`, and `verify` is
-  `false`. They took 16 bytes or more and used the first 32, padding fewer
-  with zeros, so the signature of a longer message was one of every message
-  with the same first 32 bytes. A caller hashes what it signs as its chain
-  does, which the pair never did. Code that matches every variant of
-  `SigningError` has one more.
+  `false`. `sign_msg` took 16 bytes or more and `verify` any length; both
+  used the first 32 bytes, padding fewer with zeros, so the signature of a
+  longer message was one of every message with the same first 32 bytes. A
+  caller hashes what it signs as its chain does, which the pair never did.
+  Code that matches every variant of `SigningError` has one more.
 
 ## 0.4.0
 

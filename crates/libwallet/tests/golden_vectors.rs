@@ -225,3 +225,29 @@ fn secp256k1_signs_a_digest_only() {
         assert!(!eth.verify(&DIGEST[..31], &signature).await);
     });
 }
+
+/// A Substrate chain takes an ECDSA signature over the blake2-256 hash of
+/// the message. For the key of the seed of sevens and the message `MSG`,
+/// this is the signature `sp_core::ecdsa::Pair::sign` of sp-core 38.1.0
+/// makes, and the hash is `b2sum -l 256` of the message.
+#[test]
+fn secp256k1_signs_as_substrate_does() {
+    use libwallet::{secp256k1, Pair};
+    let digest = "b5a13c42ee8b2dbccdd0fc9f2597e88e9b55f70e5f05def8558ae9de17fb57fb";
+    let digest: Vec<u8> = (0..32)
+        .map(|byte| u8::from_str_radix(&digest[2 * byte..2 * byte + 2], 16).unwrap())
+        .collect();
+    let pair = <secp256k1::Pair as Pair>::from_bytes(&[7; 32]).unwrap();
+    check(
+        "substrate ecdsa pub",
+        &hex(pair.public()),
+        "02989c0b76cb563971fdc9bef31ec06c3560f3249d6ee9e5d83c57625596e05f6f",
+    );
+    smol::block_on(async {
+        check(
+            "substrate ecdsa sig",
+            &hex(pair.sign_msg(&digest).await.unwrap()),
+            "3e79e2610cdbb06e63ec51ab2f362d82ad7fa8d7022e9b883174e3f25b99be853e5d37304d3a0e9103282ecda7046d33033752d858a8739e0e5c0fba564be85e00",
+        );
+    });
+}

@@ -50,7 +50,8 @@ impl<'a, S: libwallet::Signer> WalletDevice<'a, S> {
 
     /// Sign the request's `SignedMessage`: the message itself, or for ECDSA
     /// its blake2-256 hash, which is what the runtime verifies that
-    /// signature against and what a secp256k1 signer signs.
+    /// signature against. The signer of an ECDSA device signs those 32 bytes
+    /// as they are, as libwallet's secp256k1 pair does.
     async fn sign(&self, request: &ChallengeRequest) -> Result<S::Signature> {
         let message = request.signed_message();
         let message = match self.signature_type {
