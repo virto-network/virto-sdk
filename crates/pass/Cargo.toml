@@ -31,8 +31,9 @@ sha2 = "0.11"
 
 [features]
 default = ["wallet"]
-# With sube's libwallet feature, so that a sube backend that has the system's
-# randomness gives it to the signer: see that feature in sube's manifest.
+# With sube's libwallet feature, so that sube's `ws`, `wss` and `smoldot-std`
+# turn on the randomness an sr25519 signer needs: see that feature in sube's
+# manifest. With another backend, the build turns on libwallet's `rand`.
 wallet = ["dep:libwallet", "libwallet/sr25519", "sube/libwallet"]
 std = ["sube/std"]
 desktop-webauthn = [
