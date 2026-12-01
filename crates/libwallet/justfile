@@ -9,6 +9,7 @@ lint:
 test:
     cargo test --features std,substrate,ethereum,bitcoin,solana,cosmos,vault_simple
     cargo test --no-default-features --features sr25519,rand
+    cargo test --no-default-features --features sr25519
 
 check-no-std:
 	cargo build --features substrate --target wasm32-unknown-unknown

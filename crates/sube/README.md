@@ -53,7 +53,7 @@ assert!(response.to_text()?.is_some());
 | `ws-web` | browser | Browser WebSocket for `wasm32-unknown-unknown` |
 | `smoldot` | custom `no_std` platform | Smoldot light-client backend |
 | `smoldot-std` | native `std` | Smoldot default platform with Wasmtime |
-| `libwallet` | any | Adapter for ordinary libwallet-backed V4 signing |
+| `libwallet` | any | Adapter for ordinary libwallet-backed V4 signing. An sr25519 pair signs only with libwallet's `rand` feature, which `ws`, `wss`, `smoldot-std` and `fork` turn on; other builds turn it on themselves |
 | `fork` | native `std` | In-process fork of a live chain for development (`sube-fork`): `Sube::connect("fork:kreivo.snap")` |
 
 Text-format encoding and decoding are always available; there is no separate

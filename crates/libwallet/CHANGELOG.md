@@ -19,6 +19,11 @@
   Code that took the schnorrkel key pair out of `any::Pair::Sr25519` loses
   what only schnorrkel offers: its public and secret key fields, its bytes,
   signing with another context, and VRF.
+- Signing with an sr25519 pair in a build without the `rand` feature is the
+  new `SigningError::NoRandomness`; it was a panic inside schnorrkel. The
+  default features are such a build. A build that turned on schnorrkel's
+  `getrandom` feature itself, and not `rand`, signed and now has to turn
+  `rand` on. Code that matches every variant of `SigningError` has one more.
 
 ## 0.4.0
 
