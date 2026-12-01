@@ -15,8 +15,9 @@
   A phrase is now generated only when the store has no entry. Any other
   failure is an error, as it is without a language.
 - `Pass` puts a generated phrase only where no file is. Vaults that unlock an
-  account with no entry at the same time make one entry and all answer with
-  it; each used to answer with a phrase of its own, of which one was kept.
+  account with no entry at the same time make one entry, and each answers
+  with it or with an error; each used to answer with a phrase of its own, of
+  which one was kept.
 - `Pass` answers `Error::Encrypt` for a store with no key to encrypt for,
   such as one without a `.gpg-id`. Generating in one panicked.
 
@@ -28,8 +29,9 @@
   the name, so `ali` unlocked `alice`, and answered `AmbiguousMatch`, not
   `NotFound`, when there was none. A vault made with a language now writes a
   new entry for such a name, where it read the other one. A `$VAR` in a name
-  is no longer expanded when writing, and a name with a `..` in it, such as
-  `../alice`, is `Error::SecretPath`.
+  is no longer expanded when writing. A name with a part that is `..`, such
+  as `../alice`, is `Error::SecretPath`, and one that ends in `/` or `/.`,
+  which could not be written, is the entry of the name before it.
 - `sr25519::Pair`, the payload of `any::Pair::Sr25519`, is a type of its own
   and no longer `schnorrkel::Keypair`. It is made from a seed or derived from
   another pair: a schnorrkel key pair or an expanded secret key cannot be

@@ -192,13 +192,14 @@ impl<Id> Pass<Id> {
 /// Copy `from` to `to`, which must not exist. Says whether it did: not when
 /// something is at `to`.
 fn copy_to_new(from: &Path, to: &Path) -> Result<bool, Error> {
+    // Before anything is made: with nothing to copy, nothing is.
+    let mut from = std::fs::File::open(from).map_err(|_| Error::Store)?;
     let mut new = match std::fs::OpenOptions::new().write(true).create_new(true).open(to) {
         Ok(new) => new,
         Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
         Err(_) => return Err(Error::Store),
     };
-    let copied = std::fs::File::open(from).and_then(|mut from| std::io::copy(&mut from, &mut new));
-    if copied.is_err() {
+    if std::io::copy(&mut from, &mut new).is_err() {
         // A part of an entry is no entry. This is the file made above.
         drop(new);
         let _ = std::fs::remove_file(to);
@@ -207,7 +208,10 @@ fn copy_to_new(from: &Path, to: &Path) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// Remove what a write that was cut short left beside the entry at `path`.
+/// Remove the files of writes beside the entry at `path`: its name, the
+/// mark, and the sixteen digits `write` ends such a name with. They are what
+/// a write that was cut short left, or the file of one that is under way,
+/// which then fails.
 fn remove_leftovers(path: &Path) {
     let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
         return;
@@ -218,7 +222,9 @@ fn remove_leftovers(path: &Path) {
         return;
     };
     for file in files.flatten() {
-        if file.file_name().as_encoded_bytes().starts_with(prefix.as_encoded_bytes()) {
+        let name = file.file_name();
+        let digits = name.as_encoded_bytes().strip_prefix(prefix.as_encoded_bytes());
+        if digits.is_some_and(|digits| digits.len() == 16 && digits.iter().all(u8::is_ascii_hexdigit)) {
             let _ = std::fs::remove_file(file.path());
         }
     }
@@ -350,8 +356,8 @@ mod tests {
         assert!(!new.exists());
     }
 
-    /// What a write left beside an entry goes with the entry, and nothing
-    /// else does.
+    /// What a write left beside an entry goes with the entry. Other
+    /// entries stay, also ones whose names start like such a file's.
     #[test]
     fn leftovers_of_an_entry_are_removed() {
         let scratch = Scratch::new("leftovers");
@@ -359,7 +365,8 @@ mod tests {
         for name in [
             "alice.gpg",
             "alice.gpg.libwallet-tmp-0123456789abcdef",
-            "alice.gpg.libwallet-tmp-1-0",
+            "alice.gpg.libwallet-tmp-0123456789abcdef.gpg",
+            "alice.gpg.libwallet-tmp-x.gpg",
             "alice.gpg.other",
             "alicia.gpg.libwallet-tmp-0123456789abcdef",
         ] {
@@ -373,7 +380,13 @@ mod tests {
         left.sort();
         assert_eq!(
             left,
-            ["alice.gpg", "alice.gpg.other", "alicia.gpg.libwallet-tmp-0123456789abcdef"]
+            [
+                "alice.gpg",
+                "alice.gpg.libwallet-tmp-0123456789abcdef.gpg",
+                "alice.gpg.libwallet-tmp-x.gpg",
+                "alice.gpg.other",
+                "alicia.gpg.libwallet-tmp-0123456789abcdef"
+            ]
         );
     }
 }
