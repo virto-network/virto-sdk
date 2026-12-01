@@ -25,7 +25,9 @@ struct Scratch(std::path::PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
         let home = self.0.join("gnupg");
-        let _ = Command::new("gpgconf").arg("--homedir").arg(home).args(["--kill", "all"]).status();
+        for action in [["--kill", "all"].as_slice(), &["--remove-socketdir"]] {
+            let _ = Command::new("gpgconf").arg("--homedir").arg(&home).args(action).status();
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -36,8 +38,10 @@ fn only_an_entry_that_is_not_there_is_generated() {
     let scratch = Scratch(std::env::temp_dir().join(format!("libwallet-pass-{}", std::process::id())));
     let directory = &scratch.0;
     let (home, store) = (directory.join("gnupg"), directory.join("store"));
-    std::fs::create_dir_all(&store).unwrap();
-    std::fs::create_dir_all(&home).unwrap();
+    // A directory of this test's own: one that is there already is not used.
+    std::fs::create_dir(directory).unwrap();
+    std::fs::create_dir(&store).unwrap();
+    std::fs::create_dir(&home).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -71,8 +75,29 @@ fn only_an_entry_that_is_not_there_is_generated() {
     assert_eq!(unlock("alice", Some(Language::English)).unwrap(), secret);
     assert_eq!(std::fs::read(&entry).unwrap(), written);
 
-    // An entry is found by its whole name.
+    // An entry is the file of its name: the start of a name is another
+    // entry, and a name does not reach outside the directory of the entries.
     assert!(matches!(unlock("ali", None), Err(Error::NotFound)));
+    for name in ["../alice", "x/../alice", "/alice", ""] {
+        assert!(matches!(unlock(name, Some(Language::English)), Err(Error::SecretPath)));
+    }
+    assert_eq!(std::fs::read(&entry).unwrap(), written);
+
+    // Vaults that unlock an account with no entry at once make one entry,
+    // and all of them answer with what it holds.
+    let made: Vec<_> = std::thread::scope(|scope| {
+        let unlocks: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| unlock("team/bob", Some(Language::English)).unwrap()))
+            .collect();
+        unlocks.into_iter().map(|unlock| unlock.join().unwrap()).collect()
+    });
+    let stored = unlock("team/bob", None).unwrap();
+    assert!(made.iter().all(|secret| *secret == stored));
+    let files: Vec<_> = std::fs::read_dir(store.join("libwallet_accounts").join("team"))
+        .unwrap()
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    assert_eq!(files, ["bob.gpg"]);
 
     // Without the secret key the entry cannot be read, though a new one could
     // be written, for that takes the public key only. It is left as it is.
