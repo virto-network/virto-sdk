@@ -39,6 +39,12 @@ use arrayvec::ArrayVec;
 use core::fmt;
 
 pub use key_pair::{any, Derive, Pair, Public, Signature, Signer, SigningError};
+#[cfg(feature = "ed25519")]
+pub use key_pair::ed25519;
+#[cfg(feature = "secp256k1")]
+pub use key_pair::secp256k1;
+#[cfg(feature = "sr25519")]
+pub use key_pair::sr25519;
 #[cfg(feature = "mnemonic")]
 pub use mnemonic::{AnyMnemonic, BuiltInLanguage as Language};
 /// An English BIP39 mnemonic.

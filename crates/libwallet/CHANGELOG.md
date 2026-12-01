@@ -3,6 +3,22 @@
 ## Unreleased
 
 - libwallet declares GPL-3.0-or-later, like the rest of the Virto SDK.
+- The typed key pairs are public as `libwallet::sr25519`, `ed25519` and
+  `secp256k1`, each with its `Pair`, `Public` and `Signature`, for a caller
+  that knows its algorithm.
+
+### Breaking changes
+
+- `sr25519::Pair`, the payload of `any::Pair::Sr25519`, is a type of its own
+  and no longer `schnorrkel::Keypair`. It is made from a seed or derived from
+  another pair: a schnorrkel key pair or an expanded secret key cannot be
+  turned into one, and `any::Pair` is no longer `From<schnorrkel::Keypair>`.
+  Its secret key cannot be read, it is not `Clone`, and its `Debug` output is
+  the public key, where schnorrkel's printed the secret key. It implements
+  `Zeroize` and is wiped when dropped.
+  Code that took the schnorrkel key pair out of `any::Pair::Sr25519` loses
+  what only schnorrkel offers: its public and secret key fields, its bytes,
+  signing with another context, and VRF.
 
 ## 0.4.0
 
