@@ -54,3 +54,26 @@ fn a_seed_is_its_first_32_bytes() {
     let longer = <sr25519::Pair as Pair>::from_bytes(&[7; 64]).expect("a longer seed");
     assert_eq!(longer.public(), pair.public());
 }
+
+/// Keys of paths with long names, as sp-core 38.1.0 derives them from the
+/// seed of sevens: `sp_core::sr25519::Pair::from_string("0x0707…07//xx…x")`.
+/// A name of 32 bytes or more is hashed, so each of these is another key.
+#[test]
+fn a_long_name_derives_the_key_substrate_derives() {
+    use libwallet::Derive;
+    let root = <sr25519::Pair as Pair>::from_bytes(&[7; 32]).unwrap();
+    let public = |path: String| -> String {
+        root.derive(&path).public().iter().map(|byte| format!("{byte:02x}")).collect()
+    };
+    let x = |count: usize| "x".repeat(count);
+    for (path, key) in [
+        (format!("//{}", x(31)), "2ed6e9021d745a9de13ad93947813a6c0b84a3f4aef1a92bd9b99edde870aa4b"),
+        (format!("//{}", x(32)), "207a603f4c49aa3f5ff20acb0fef7588150258fc8a8d23bd426f3b3d01e73b14"),
+        (format!("/{}", x(32)), "aa8515eae6a05df040da893e7d5dcf3e029ad5e60bee305b4dbeec8baf9b4e6c"),
+        (format!("//{}", x(64)), "a4508f388e3ed377b3887de64e81ed95d95dfef7e5f97a0319b2f575be9a3224"),
+    ] {
+        assert_eq!(public(path), key);
+    }
+    // Names that start alike are not the same key.
+    assert_ne!(public(format!("//{}-one", x(31))), public(format!("//{}-two", x(31))));
+}

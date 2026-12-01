@@ -669,6 +669,8 @@ pub mod secp256k1 {
 
 mod derive {
     use super::Bytes;
+    #[cfg(feature = "sr25519")]
+    use blake2::{digest::consts::U32, Blake2b, Digest};
 
     /// Something to derive key pairs form
     pub trait Derive {
@@ -682,6 +684,7 @@ mod derive {
     const JUNCTION_LEN: usize = 32;
     pub(super) type Junction = Bytes<JUNCTION_LEN>;
 
+    #[cfg(feature = "sr25519")]
     pub(super) fn parse_substrate_junctions(
         path: &str,
     ) -> impl Iterator<Item = (Junction, bool)> + '_ {
@@ -700,21 +703,59 @@ mod derive {
             .flatten()
     }
 
-    /// Encode a junction name into a fixed-size byte array.
-    /// Names longer than 31 bytes are silently truncated, matching Substrate behavior.
+    /// The 32 bytes a junction stands for, as Substrate makes them: a
+    /// number as a little-endian `u64`, and any other name as its SCALE
+    /// encoding, the compact length and then the bytes. An encoding longer
+    /// than 32 bytes, which is that of a name of 32 bytes or more, is
+    /// replaced by its blake2-256 hash.
+    #[cfg(feature = "sr25519")]
     fn encoded_junction(part: &str) -> Junction {
         let mut code = [0; JUNCTION_LEN];
         if let Ok(n) = part.parse::<u64>() {
             code[..8].copy_from_slice(&n.to_le_bytes());
+            return code;
+        }
+        let (prefix, prefix_len) = compact_length(part.len());
+        let prefix = &prefix[..prefix_len];
+        if prefix.len() + part.len() > JUNCTION_LEN {
+            let mut hash = Blake2b::<U32>::new();
+            hash.update(prefix);
+            hash.update(part.as_bytes());
+            code.copy_from_slice(&hash.finalize());
         } else {
-            let len = part.len().min(JUNCTION_LEN - 1);
-            code[0] = (len as u8) << 2;
-            code[1..len + 1].copy_from_slice(&part.as_bytes()[..len]);
+            code[..prefix.len()].copy_from_slice(prefix);
+            code[prefix.len()..prefix.len() + part.len()].copy_from_slice(part.as_bytes());
         }
         code
     }
 
-    #[cfg(test)]
+    /// The SCALE compact encoding of a length, and how many of the bytes it
+    /// takes.
+    #[cfg(feature = "sr25519")]
+    fn compact_length(len: usize) -> ([u8; 9], usize) {
+        let len = len as u64;
+        let mut out = [0; 9];
+        let used = if len < 1 << 6 {
+            out[0] = (len as u8) << 2;
+            1
+        } else if len < 1 << 14 {
+            out[..2].copy_from_slice(&((len as u16) << 2 | 0b01).to_le_bytes());
+            2
+        } else if len < 1 << 30 {
+            out[..4].copy_from_slice(&((len as u32) << 2 | 0b10).to_le_bytes());
+            4
+        } else {
+            // The length in as few bytes as hold it, four at least, after
+            // a byte that says how many.
+            let bytes = (8 - len.leading_zeros() as usize / 8).max(4);
+            out[0] = ((bytes - 4) as u8) << 2 | 0b11;
+            out[1..=bytes].copy_from_slice(&len.to_le_bytes()[..bytes]);
+            bytes + 1
+        };
+        (out, used)
+    }
+
+    #[cfg(all(test, feature = "sr25519"))]
     mod tests {
         use super::*;
         extern crate alloc;
@@ -725,6 +766,51 @@ mod derive {
             let path = "//Alice//Bob/123//loremipsumdolor";
             let out: Vec<_> = parse_substrate_junctions(path).map(|(_, h)| h).collect();
             assert_eq!(out, vec![true, true, false, true]);
+        }
+
+        /// A length as SCALE writes it, at each change of form.
+        #[test]
+        fn a_length_is_scale_compact() {
+            let compact = |len| {
+                let (bytes, used) = compact_length(len);
+                bytes[..used].to_vec()
+            };
+            assert_eq!(compact(0), [0x00]);
+            assert_eq!(compact(31), [0x7c]);
+            assert_eq!(compact(63), [0xfc]);
+            assert_eq!(compact(64), [0x01, 0x01]);
+            assert_eq!(compact(16383), [0xfd, 0xff]);
+            assert_eq!(compact(16384), [0x02, 0x00, 0x01, 0x00]);
+            assert_eq!(compact((1 << 30) - 1), [0xfe, 0xff, 0xff, 0xff]);
+            assert_eq!(compact(1 << 30), [0x03, 0x00, 0x00, 0x00, 0x40]);
+            #[cfg(target_pointer_width = "64")]
+            assert_eq!(compact(1 << 32), [0x07, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        }
+
+        /// A name of up to 31 bytes is its length and itself; a longer one
+        /// is the blake2-256 hash of that.
+        #[test]
+        fn a_long_name_is_hashed() {
+            let name = "a".repeat(31);
+            let code = encoded_junction(&name);
+            assert_eq!(code[0], 31 << 2);
+            assert_eq!(&code[1..], name.as_bytes());
+
+            // The hashes are `b2sum -l 256` of the byte 0x80 before 32
+            // letters, and of the bytes 0x01 0x01 before 64.
+            let hex = |code: Junction| {
+                code.iter()
+                    .map(|byte| alloc::format!("{byte:02x}"))
+                    .collect::<alloc::string::String>()
+            };
+            assert_eq!(
+                hex(encoded_junction(&"x".repeat(32))),
+                "0fc385f05c9193d62e98dec8d55e8a4f7a4bb08173b78be83dfceadf41a15238"
+            );
+            assert_eq!(
+                hex(encoded_junction(&"x".repeat(64))),
+                "483c9e03321210a49ee7cf7c1bc61dc0e83b46816a27b869143a3db43ac0040f"
+            );
         }
     }
 }
