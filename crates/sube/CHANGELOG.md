@@ -102,13 +102,12 @@
 
 ### Fixed
 
-- With the `libwallet` feature, the backends that only run on an operating
-  system (`ws`, `wss`, `smoldot-std`, `fork`) turn on libwallet's `rand`
-  feature, which an sr25519 pair needs to sign. Without it the first
-  signature panicked; sube's own tests did not show it, since they turn the
-  feature on themselves. Other builds turn it on with a source of randomness
-  for their target, and get libwallet's `SigningError::NoRandomness` from
-  signing until they do.
+- With the `libwallet` feature, `ws`, `wss` and `smoldot-std` turn on
+  libwallet's `rand` feature, which an sr25519 pair needs to sign. With `ws`
+  or `wss` and without it the first signature panicked, and sube's own tests
+  did not show it, since they turn the feature on themselves. A build with
+  another backend turns it on itself, and gets libwallet's
+  `SigningError::NoRandomness` from signing until it does.
 - A storage query whose key text cannot be encoded as the key's type fails
   with `Error::Encode`. It used to be answered for another key, mostly an
   empty one: `System/Account/hello`, hex that is not hex, a number out of

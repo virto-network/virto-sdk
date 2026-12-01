@@ -31,7 +31,9 @@ sha2 = "0.11"
 
 [features]
 default = ["wallet"]
-wallet = ["dep:libwallet", "libwallet/sr25519"]
+# With sube's libwallet feature, so that a sube backend that has the system's
+# randomness gives it to the signer: see that feature in sube's manifest.
+wallet = ["dep:libwallet", "libwallet/sr25519", "sube/libwallet"]
 std = ["sube/std"]
 desktop-webauthn = [
     "std",

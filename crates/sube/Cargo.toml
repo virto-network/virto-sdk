@@ -84,11 +84,12 @@ ws-web = ["std", "dep:gloo-net", "dep:futures-util"]
 smoldot = ["dep:smoldot-light"]
 smoldot-std = ["smoldot", "std", "dep:smol", "dep:futures-util", "smoldot-light/std", "smoldot-light/wasmtime", "libwallet?/rand"]
 # A libwallet signer. Signing with an sr25519 pair needs libwallet's `rand`
-# feature, which the backends that only run on an operating system (`ws`,
-# `wss`, `smoldot-std`, `fork`) turn on. Other builds turn it on themselves,
-# with a source of randomness for their target.
+# feature, which `ws`, `wss` and `smoldot-std` turn on: they build for an
+# operating system only, where the system gives the randomness. A build with
+# another backend turns it on itself, and provides a source of randomness
+# where its target has none that getrandom knows.
 libwallet = ["dep:libwallet"]
-fork = ["std", "dep:sube-fork", "libwallet?/rand"]
+fork = ["std", "dep:sube-fork"]
 
 [[test]]
 name = "integration"

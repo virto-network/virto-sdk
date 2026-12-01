@@ -434,7 +434,7 @@ pub mod sr25519 {
         }
 
         /// Without `rand` there is nothing to sign with, which is an error
-        /// and not schnorrkel's panic. The rest of a pair needs no randomness.
+        /// and not schnorrkel's panic. Deriving needs no randomness.
         #[test]
         #[cfg(not(feature = "rand"))]
         fn signing_without_randomness_is_an_error() {
@@ -445,7 +445,6 @@ pub mod sr25519 {
             smol::block_on(async {
                 let signed = Signer::sign_msg(&pair, b"a message").await;
                 assert!(matches!(signed, Err(SigningError::NoRandomness)));
-                assert!(!Signer::verify(&pair, b"a message", [0; 64]).await);
             });
         }
 

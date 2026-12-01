@@ -22,8 +22,9 @@
 - Signing with an sr25519 pair in a build without the `rand` feature is the
   new `SigningError::NoRandomness`; it was a panic inside schnorrkel. The
   default features are such a build. A build that turned on schnorrkel's
-  `getrandom` feature itself, and not `rand`, signed and now has to turn
-  `rand` on. Code that matches every variant of `SigningError` has one more.
+  `getrandom` feature itself, or had it from another crate, and not `rand`,
+  signed and now has to turn `rand` on. Code that matches every variant of
+  `SigningError` has one more.
 
 ## 0.4.0
 
