@@ -19,14 +19,16 @@
   Code that took the schnorrkel key pair out of `any::Pair::Sr25519` loses
   what only schnorrkel offers: its public and secret key fields, its bytes,
   signing with another context, and VRF.
-- **Substrate keys of paths with a long name change.** A junction name of 32
-  bytes or more is hashed with blake2-256, as Substrate does. libwallet cut
-  it to 31 bytes, so `//<31 bytes>-one` and `//<31 bytes>-two` were one key,
-  and neither was the key another Substrate wallet derives. Paths whose
-  names are all shorter, and numbers, derive the keys they did. To keep
-  using an account of such a path, derive it with the name cut to its first
-  31 bytes, which gives the old key; a name whose 31st byte is inside a
-  character has no such path. The `sr25519` feature now depends on `blake2`.
+- **Substrate keys of paths with a long name change.** For a junction name
+  of 32 bytes or more, the junction is the blake2-256 hash of the name's
+  SCALE encoding, as in Substrate. libwallet cut the name to 31 bytes, so
+  `//<31 bytes>-one` and `//<31 bytes>-two` were one key, and neither was
+  the key sp-core derives. Shorter names, and numbers that fit a `u64`
+  however long they are written, derive the keys they did. To keep using an
+  account of such a path, derive it with the name cut to its first 31 bytes,
+  which gives the old key. Two kinds of name have no such path: one in which
+  a character lies across the 31st and 32nd bytes, and one whose first 31
+  bytes read as a number. The `sr25519` feature now depends on `blake2`.
 
 ## 0.4.0
 
