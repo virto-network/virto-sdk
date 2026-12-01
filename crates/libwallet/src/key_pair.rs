@@ -43,6 +43,9 @@ pub trait Signer {
 pub enum SigningError {
     Locked,
     NoAccount,
+    /// The message is not a digest of the length the key signs: a secp256k1
+    /// pair signs 32 bytes, the hash its chain makes of what is signed.
+    NotADigest,
     /// A hardware signer (Ledger, Trezor) returned an error.
     Hardware(arrayvec::ArrayString<64>),
 }
@@ -52,6 +55,7 @@ impl core::fmt::Display for SigningError {
         match self {
             SigningError::Locked => write!(f, "Wallet is locked"),
             SigningError::NoAccount => write!(f, "No account available"),
+            SigningError::NotADigest => write!(f, "Not a digest of the length the key signs"),
             SigningError::Hardware(msg) => write!(f, "{}", msg),
         }
     }
@@ -576,6 +580,17 @@ pub mod secp256k1 {
     pub type Public = Bytes<33>; // compressed public key
     pub type Signature = Bytes<SIG_LEN>;
 
+    /// The length of what a pair signs: the digest its chain makes.
+    const DIGEST_LEN: usize = 32;
+
+    /// A key pair that signs a digest. [`sign_msg`] and [`verify`] take the
+    /// 32 bytes the chain hashes what is signed to (Keccak-256 for an
+    /// Ethereum transaction, SHA-256 for a Cosmos one, blake2-256 for a
+    /// Substrate one) and do not hash them again. Anything that is not 32
+    /// bytes long is not signed, and does not verify.
+    ///
+    /// [`sign_msg`]: crate::Signer::sign_msg
+    /// [`verify`]: crate::Signer::verify
     pub struct Pair {
         secret: k256::ecdsa::SigningKey,
     }
@@ -606,10 +621,12 @@ pub mod secp256k1 {
 
         async fn sign_msg(&self, msg: impl AsRef<[u8]>) -> Result<Self::Signature, super::SigningError> {
             let prehash = msg.as_ref();
-            // A prehash this short is almost always a raw message passed
-            // instead of a digest, which would otherwise be signed zero-padded.
-            if prehash.len() < SEED_LEN / 2 {
-                return Err(super::SigningError::Locked);
+            // ECDSA signs the leftmost 32 bytes of what it is given, and
+            // fewer padded with zeros: of a message that is not a digest it
+            // would sign a part, which is a signature of every message with
+            // that part.
+            if prehash.len() != DIGEST_LEN {
+                return Err(super::SigningError::NotADigest);
             }
             let (sig, recid) = self.secret.sign_prehash_recoverable(prehash);
             let mut out = [0u8; SIG_LEN];
@@ -620,7 +637,7 @@ pub mod secp256k1 {
 
         async fn verify(&self, msg: impl AsRef<[u8]>, sig: impl AsRef<[u8]>) -> bool {
             let sig_bytes = sig.as_ref();
-            if sig_bytes.len() < 64 {
+            if sig_bytes.len() < 64 || msg.as_ref().len() != DIGEST_LEN {
                 return false;
             }
             let Ok(sig) = ecdsa::Signature::from_slice(&sig_bytes[..64]) else {
