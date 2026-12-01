@@ -4,12 +4,17 @@ default:
 check:
     cargo check
     cargo check --no-default-features --features sr25519,rand
+    cargo check --features std,substrate,vault_pass,vault_os --all-targets
 lint:
     cargo clippy -- -D warnings
 test:
     cargo test --features std,substrate,ethereum,bitcoin,solana,cosmos,vault_simple
     cargo test --no-default-features --features sr25519,rand
     cargo test --no-default-features --features sr25519
+    # The pass store. Its test of a real store needs gpg, and makes its own
+    # GnuPG home and store in a temporary directory.
+    cargo test --features std,vault_pass --lib vault::pass
+    cargo test --features std,vault_pass --test vault_pass -- --ignored
 
 check-no-std:
 	cargo build --features substrate --target wasm32-unknown-unknown
