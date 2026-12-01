@@ -4,7 +4,8 @@
 //! [`WalletDevice`](crate::wallet::WalletDevice) signs and builds these in
 //! one step. Use the functions here when the key answers apart from the
 //! code that builds the transaction: sign
-//! [`ChallengeRequest::signed_message`] and pass the signature in.
+//! [`ChallengeRequest::signed_message`] and pass the signature in. For an
+//! ECDSA key see [`SignatureType::Ecdsa`] for what is signed.
 
 use alloc::format;
 
@@ -29,6 +30,10 @@ pub const VARIANT: &str = "SubstrateKey";
 pub enum SignatureType {
     Sr25519,
     Ed25519,
+    /// The runtime verifies this signature against the blake2-256 hash of
+    /// the message. A signer that signs a digest as it is given, as
+    /// libwallet's secp256k1 pair does, signs that hash; one that hashes
+    /// what it signs, as sp-core's pair does, signs the message.
     Ecdsa,
 }
 
