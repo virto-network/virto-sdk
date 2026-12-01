@@ -16,6 +16,8 @@
 
 use alloc::vec::Vec;
 
+use blake2::{Blake2b256, Digest};
+
 use crate::DeviceId;
 use crate::key;
 pub use crate::key::SignatureType;
@@ -46,10 +48,17 @@ impl<'a, S: libwallet::Signer> WalletDevice<'a, S> {
         key::device_id(&self.public_key)
     }
 
-    /// Sign the request's `SignedMessage`.
+    /// Sign the request's `SignedMessage`: the message itself, or for ECDSA
+    /// its blake2-256 hash, which is what the runtime verifies that
+    /// signature against and what a secp256k1 signer signs.
     async fn sign(&self, request: &ChallengeRequest) -> Result<S::Signature> {
+        let message = request.signed_message();
+        let message = match self.signature_type {
+            SignatureType::Ecdsa => Blake2b256::digest(&message).to_vec(),
+            _ => message,
+        };
         self.signer
-            .sign_msg(request.signed_message())
+            .sign_msg(message)
             .await
             .map_err(|error| Error::Signing(alloc::format!("{error}")))
     }
@@ -142,6 +151,70 @@ mod tests {
                     ),
                 ])
             )])
+        );
+    }
+
+    /// A signer that keeps what it was asked to sign, and answers with a
+    /// signature of `N` bytes.
+    #[derive(Default)]
+    struct Recorder<const N: usize>(core::cell::RefCell<Vec<u8>>);
+
+    impl<const N: usize> libwallet::Signer for Recorder<N> {
+        type Signature = [u8; N];
+
+        fn account_id(&self) -> &str {
+            "recorder"
+        }
+
+        async fn sign_msg(
+            &self,
+            message: impl AsRef<[u8]>,
+        ) -> core::result::Result<Self::Signature, libwallet::SigningError> {
+            *self.0.borrow_mut() = message.as_ref().to_vec();
+            Ok([0; N])
+        }
+
+        async fn verify(&self, _: impl AsRef<[u8]>, _: impl AsRef<[u8]>) -> bool {
+            false
+        }
+    }
+
+    /// What a key of `kind` is asked to sign for `request`.
+    fn asked<const N: usize>(
+        request: &ChallengeRequest,
+        kind: SignatureType,
+        public: &[u8],
+    ) -> Vec<u8> {
+        let signer = Recorder::<N>::default();
+        let device = WalletDevice::new(&signer, public, kind);
+        futures_lite::future::block_on(device.attest(request)).unwrap();
+        signer.0.into_inner()
+    }
+
+    /// An ECDSA key is given the blake2-256 hash of the message, which is
+    /// what the runtime verifies its signature against; the others the
+    /// message.
+    #[test]
+    fn an_ecdsa_key_signs_the_hash_of_the_message() {
+        let request = ChallengeRequest {
+            user_id: crate::HashedUserId([1; 32]),
+            authority_id: crate::AuthorityId([3; 32]),
+            context: 4,
+            challenge: [6; 32],
+        };
+        let message = request.signed_message();
+        // blake2b-256 of the 68 bytes of the message: context 4, challenge
+        // of sixes, authority of threes. By `b2sum -l 256`.
+        let hash = "c7e7370675b14e8c66f9a096b015606e8852ffbb5b36b4d10066ade36f8399e2";
+        let ecdsa = asked::<65>(&request, SignatureType::Ecdsa, &[2; 33]);
+        assert_eq!(hex::encode(ecdsa), hash);
+        assert_eq!(
+            asked::<64>(&request, SignatureType::Sr25519, &[2; 32]),
+            message
+        );
+        assert_eq!(
+            asked::<64>(&request, SignatureType::Ed25519, &[2; 32]),
+            message
         );
     }
 }

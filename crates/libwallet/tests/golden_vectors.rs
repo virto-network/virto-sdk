@@ -202,16 +202,26 @@ fn generated_phrases_are_valid() {
     assert_eq!(reparsed.entropy(), phrase.entropy());
 }
 
-/// Prehashes shorter than 32 bytes are zero-padded (RFC 6979 bits2field), as
-/// ecdsa 0.16 did (verified byte-identical during the k256 0.14 upgrade).
-/// Under 16 bytes is rejected.
+/// A secp256k1 key signs a digest of 32 bytes and nothing else. ECDSA would
+/// sign the first 32 bytes of a longer message, and so every message that
+/// starts with them, and a shorter one padded with zeros.
 #[test]
-fn secp256k1_short_prehash() {
+fn secp256k1_signs_a_digest_only() {
+    use libwallet::SigningError;
     smol::block_on(async {
-        let s = Ethereum::new(abandon()).unlock(None, ()).await.unwrap();
-        check("eth short", &hex(s.sign_msg(MSG).await.unwrap()), "9b44695125b1b3f04e61fa60421aacfb938aa86a3e1663012482d87bf1b5f54d3ac63b4413ed09c0f5e6c043622006c7ea99d70e107cce649ee4f9f536d66f3000");
-        assert!(s.sign_msg(&MSG[..15]).await.is_err());
-        let s = Cosmos::new(abandon()).unlock(None, ()).await.unwrap();
-        check("cosmos short", &hex(s.sign_msg(MSG).await.unwrap()), "2479863209e82861c91d19e24ea00b02a3f278df25e48674ff3a84cf34ea7fba5240588ba08904686329daf39fd8f5140e08d51f602174e4a91c2f9a4cdb8a6a01");
+        let eth = Ethereum::new(abandon()).unlock(None, ()).await.unwrap();
+        let cosmos = Cosmos::new(abandon()).unlock(None, ()).await.unwrap();
+        let longer = [DIGEST.as_slice(), b" and more"].concat();
+        for message in [MSG, &MSG[..15], &DIGEST[..31], &longer, &[0; 64], &[]] {
+            assert!(matches!(eth.sign_msg(message).await, Err(SigningError::NotADigest)));
+            assert!(matches!(cosmos.sign_msg(message).await, Err(SigningError::NotADigest)));
+        }
+
+        // A signature of a digest is not one of a message that starts with it,
+        // nor of the digest without its last byte.
+        let signature = eth.sign_msg(DIGEST).await.unwrap();
+        assert!(eth.verify(DIGEST, &signature).await);
+        assert!(!eth.verify(&longer, &signature).await);
+        assert!(!eth.verify(&DIGEST[..31], &signature).await);
     });
 }

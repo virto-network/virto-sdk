@@ -102,6 +102,10 @@
 
 ### Fixed
 
+- `LibwalletSigner` with `SignatureScheme::Ecdsa` gives the signer the
+  blake2-256 hash of the payload, which a chain verifies an ECDSA signature
+  against. It gave the payload, of which libwallet's secp256k1 pair signed
+  the first 32 bytes: no such signature was valid on a chain.
 - A storage query whose key text cannot be encoded as the key's type fails
   with `Error::Encode`. It used to be answered for another key, mostly an
   empty one: `System/Account/hello`, hex that is not hex, a number out of
