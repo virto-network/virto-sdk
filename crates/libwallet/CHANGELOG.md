@@ -50,6 +50,16 @@
   longer message was one of every message with the same first 32 bytes. A
   caller hashes what it signs as its chain does, which the pair never did.
   Code that matches every variant of `SigningError` has one more.
+- **Substrate keys of paths with a long name change.** For a junction name
+  of 32 bytes or more, the junction is the blake2-256 hash of the name's
+  SCALE encoding, as in Substrate. libwallet cut the name to 31 bytes, so
+  `//<31 bytes>-one` and `//<31 bytes>-two` were one key, and neither was
+  the key sp-core derives. Shorter names, and numbers that fit a `u64`
+  however long they are written, derive the keys they did. To keep using an
+  account of such a path, derive it with the name cut to its first 31 bytes,
+  which gives the old key. Two kinds of name have no such path: one in which
+  a character lies across the 31st and 32nd bytes, and one whose first 31
+  bytes read as a number. The `sr25519` feature now depends on `blake2`.
 
 ## 0.4.0
 
