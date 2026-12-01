@@ -102,6 +102,13 @@
 
 ### Fixed
 
+- `LibwalletSigner` with `SignatureScheme::Ecdsa` gives the signer the
+  blake2-256 hash of the payload, which a chain verifies an ECDSA signature
+  against, to sign as it is. It gave the payload, of which libwallet's
+  secp256k1 pair signed the first 32 bytes: no signature of that pair was
+  valid on a chain. A signer that hashes what it is given, as sp-core's pair
+  does, signed validly and now signs the hash of the hash: such a signer is
+  not for this scheme.
 - With the `libwallet` feature, `ws`, `wss` and `smoldot-std` turn on
   libwallet's `rand` feature, which an sr25519 pair needs to sign. With `ws`
   or `wss` and without it the first signature panicked, and sube's own tests

@@ -202,16 +202,58 @@ fn generated_phrases_are_valid() {
     assert_eq!(reparsed.entropy(), phrase.entropy());
 }
 
-/// Prehashes shorter than 32 bytes are zero-padded (RFC 6979 bits2field), as
-/// ecdsa 0.16 did (verified byte-identical during the k256 0.14 upgrade).
-/// Under 16 bytes is rejected.
+/// A secp256k1 key signs a digest of 32 bytes and nothing else. ECDSA would
+/// sign the first 32 bytes of a longer message, and so every message that
+/// starts with them, and a shorter one padded with zeros.
 #[test]
-fn secp256k1_short_prehash() {
+fn secp256k1_signs_a_digest_only() {
+    use libwallet::SigningError;
     smol::block_on(async {
-        let s = Ethereum::new(abandon()).unlock(None, ()).await.unwrap();
-        check("eth short", &hex(s.sign_msg(MSG).await.unwrap()), "9b44695125b1b3f04e61fa60421aacfb938aa86a3e1663012482d87bf1b5f54d3ac63b4413ed09c0f5e6c043622006c7ea99d70e107cce649ee4f9f536d66f3000");
-        assert!(s.sign_msg(&MSG[..15]).await.is_err());
-        let s = Cosmos::new(abandon()).unlock(None, ()).await.unwrap();
-        check("cosmos short", &hex(s.sign_msg(MSG).await.unwrap()), "2479863209e82861c91d19e24ea00b02a3f278df25e48674ff3a84cf34ea7fba5240588ba08904686329daf39fd8f5140e08d51f602174e4a91c2f9a4cdb8a6a01");
+        let eth = Ethereum::new(abandon()).unlock(None, ()).await.unwrap();
+        let cosmos = Cosmos::new(abandon()).unlock(None, ()).await.unwrap();
+        let longer = [DIGEST.as_slice(), b" and more"].concat();
+        for message in [MSG, &MSG[..15], &DIGEST[..31], &longer, &[0; 64], &[]] {
+            assert!(matches!(eth.sign_msg(message).await, Err(SigningError::NotADigest)));
+            assert!(matches!(cosmos.sign_msg(message).await, Err(SigningError::NotADigest)));
+        }
+
+        // A signature of a digest is not one of a message that starts with it,
+        // nor of the digest without its last byte.
+        let signature = eth.sign_msg(DIGEST).await.unwrap();
+        assert!(eth.verify(DIGEST, &signature).await);
+        assert!(!eth.verify(&longer, &signature).await);
+        assert!(!eth.verify(&DIGEST[..31], &signature).await);
     });
+}
+
+/// A Substrate chain takes an ECDSA signature over the blake2-256 hash of
+/// the message. For the key of the seed of sevens these are the signatures
+/// `sp_core::ecdsa::Pair::sign` of sp-core 38.1.0 makes of `MSG` and of `MSG`
+/// followed by `0`, whose last bytes, the recovery ids, differ. Each hash is
+/// `b2sum -l 256` of its message.
+#[test]
+fn secp256k1_signs_as_substrate_does() {
+    use libwallet::{secp256k1, Pair};
+    let pair = <secp256k1::Pair as Pair>::from_bytes(&[7; 32]).unwrap();
+    check(
+        "substrate ecdsa pub",
+        &hex(pair.public()),
+        "02989c0b76cb563971fdc9bef31ec06c3560f3249d6ee9e5d83c57625596e05f6f",
+    );
+    for (digest, signature) in [
+        (
+            "b5a13c42ee8b2dbccdd0fc9f2597e88e9b55f70e5f05def8558ae9de17fb57fb",
+            "3e79e2610cdbb06e63ec51ab2f362d82ad7fa8d7022e9b883174e3f25b99be853e5d37304d3a0e9103282ecda7046d33033752d858a8739e0e5c0fba564be85e00",
+        ),
+        (
+            "6a37f6e9cd70e56d2147f57752c4948ff3fa3443316e6827a49c38ee1d0db925",
+            "1e69ae08ed050bce060234c08345e50a85e006d62f9660a631557a0c41381cce1c10a2c14393d94751a26bc8980a7be573ec82833baa93cae9b95601210bd2df01",
+        ),
+    ] {
+        let digest: Vec<u8> = (0..32)
+            .map(|byte| u8::from_str_radix(&digest[2 * byte..2 * byte + 2], 16).unwrap())
+            .collect();
+        let signed = smol::block_on(pair.sign_msg(&digest)).unwrap();
+        check("substrate ecdsa sig", &hex(signed), signature);
+    }
 }
