@@ -7,8 +7,31 @@
   `secp256k1`, each with its `Pair`, `Public` and `Signature`, for a caller
   that knows its algorithm.
 
+### Fixed
+
+- The `Pass` and `OSKeyring` stores made with a language wrote a new phrase
+  over the stored one whenever reading it failed, for instance with the GPG
+  key away or the agent locked, so the accounts of the old phrase were lost.
+  A phrase is now generated only when the store has no entry. Any other
+  failure is an error, as it is without a language.
+- `Pass` puts a generated phrase only where no file is. Vaults that unlock an
+  account with no entry at the same time make one entry, and each answers
+  with it or with an error; each used to answer with a phrase of its own, of
+  which one was kept.
+- `Pass` answers `Error::Encrypt` for a store with no key to encrypt for,
+  such as one without a `.gpg-id`. Generating in one panicked.
+
 ### Breaking changes
 
+- A `Pass` account reads the file it writes, `libwallet_accounts/<name>.gpg`
+  in the store for the first 32 bytes of the name, and no other. Reading
+  used to take the only secret anywhere in the store whose path contained
+  the name, so `ali` unlocked `alice`, and answered `AmbiguousMatch`, not
+  `NotFound`, when there was none. A vault made with a language now writes a
+  new entry for such a name, where it read the other one. A `$VAR` in a name
+  is no longer expanded when writing. A name with a part that is `..`, such
+  as `../alice`, is `Error::SecretPath`, and one that ends in `/`, which
+  could not be written, is the entry of the name before it.
 - `sr25519::Pair`, the payload of `any::Pair::Sr25519`, is a type of its own
   and no longer `schnorrkel::Keypair`. It is made from a seed or derived from
   another pair: a schnorrkel key pair or an expanded secret key cannot be
