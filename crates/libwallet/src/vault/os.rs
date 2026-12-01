@@ -17,6 +17,9 @@ pub struct OSKeyring<S> {
 }
 
 impl<S> OSKeyring<S> {
+    /// The entry of `uname`. With a language, unlocking when the store has
+    /// no such entry writes one with a new phrase in that language; an entry
+    /// that cannot be read is an error and is left as it is.
     pub fn new(uname: &str, lang: impl Into<Option<Language>>) -> Self {
         OSKeyring {
             entry: keyring::Entry::new(SERVICE, uname).ok(),
@@ -45,9 +48,12 @@ impl<S> OSKeyring<S> {
     }
 
     fn load_entropy(&mut self) -> Result<(), Error> {
-        let stored = self
-            .get()
-            .or_else(|err| self.auto_generate.ok_or(err).and_then(|l| self.generate(l)))?;
+        // Only an entry that is not there is made: one that cannot be read
+        // still holds a secret, and `generate` would replace it.
+        let stored = match (self.get(), self.auto_generate) {
+            (Err(Error::NotFound), Some(language)) => self.generate(language)?,
+            (stored, _) => stored?,
+        };
 
         if let Some(raw) = crate::chain::decode_raw_secret(&stored) {
             self.entropy = Some(zeroize::Zeroizing::new(raw));
