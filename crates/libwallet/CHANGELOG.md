@@ -22,14 +22,14 @@
 
 ### Breaking changes
 
-- The entry of a `Pass` account is the file `libwallet_accounts/<name>.gpg`
-  of the store, and no other. Reading used to take the only secret anywhere
-  in the store whose path contained the name, so `ali` unlocked `alice`, and
-  answered `AmbiguousMatch`, not `NotFound`, when there was none. A vault made
-  with a language now writes a new entry for such a name, where it read the
-  other one. The name is used as it is given: `$VAR` and `~` are no longer
-  expanded when writing, and a name that is not a relative path of plain
-  parts, such as `../alice`, is `Error::SecretPath`.
+- A `Pass` account reads the file it writes, `libwallet_accounts/<name>.gpg`
+  in the store for the first 32 bytes of the name, and no other. Reading
+  used to take the only secret anywhere in the store whose path contained
+  the name, so `ali` unlocked `alice`, and answered `AmbiguousMatch`, not
+  `NotFound`, when there was none. A vault made with a language now writes a
+  new entry for such a name, where it read the other one. A `$VAR` in a name
+  is no longer expanded when writing, and a name with a `..` in it, such as
+  `../alice`, is `Error::SecretPath`.
 - `sr25519::Pair`, the payload of `any::Pair::Sr25519`, is a type of its own
   and no longer `schnorrkel::Keypair`. It is made from a seed or derived from
   another pair: a schnorrkel key pair or an expanded secret key cannot be

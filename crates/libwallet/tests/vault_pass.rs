@@ -35,11 +35,13 @@ impl Drop for Scratch {
 #[test]
 #[ignore = "needs gpg"]
 fn only_an_entry_that_is_not_there_is_generated() {
-    let scratch = Scratch(std::env::temp_dir().join(format!("libwallet-pass-{}", std::process::id())));
+    // A directory of this test's own: one that is there already is not used,
+    // nor removed.
+    let directory = std::env::temp_dir().join(format!("libwallet-pass-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let scratch = Scratch(directory);
     let directory = &scratch.0;
     let (home, store) = (directory.join("gnupg"), directory.join("store"));
-    // A directory of this test's own: one that is there already is not used.
-    std::fs::create_dir(directory).unwrap();
     std::fs::create_dir(&store).unwrap();
     std::fs::create_dir(&home).unwrap();
     #[cfg(unix)]
@@ -78,9 +80,10 @@ fn only_an_entry_that_is_not_there_is_generated() {
     // An entry is the file of its name: the start of a name is another
     // entry, and a name does not reach outside the directory of the entries.
     assert!(matches!(unlock("ali", None), Err(Error::NotFound)));
-    for name in ["../alice", "x/../alice", "/alice", ""] {
+    for name in ["../alice", "x/../alice", "..", ""] {
         assert!(matches!(unlock(name, Some(Language::English)), Err(Error::SecretPath)));
     }
+    assert_eq!(unlock("./alice", Some(Language::English)).unwrap(), secret);
     assert_eq!(std::fs::read(&entry).unwrap(), written);
 
     // Vaults that unlock an account with no entry at once make one entry,
