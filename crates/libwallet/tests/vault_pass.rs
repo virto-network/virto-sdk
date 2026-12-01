@@ -104,14 +104,20 @@ fn only_an_entry_that_is_not_there_is_generated() {
 
     // Without the secret key the entry cannot be read, though a new one could
     // be written, for that takes the public key only. It is left as it is.
-    let backup = gpg(&home, &["--export-secret-keys", &key]);
-    gpg(&home, &["--delete-secret-keys", &key]);
+    // The agent keeps secret keys as files in a directory of its home, which
+    // is put aside here, and makes that directory again when it starts.
+    let (keys, aside) = (home.join("private-keys-v1.d"), home.join("private-keys-aside"));
+    let restart_agent = || {
+        let _ = Command::new("gpgconf").arg("--homedir").arg(&home).args(["--kill", "gpg-agent"]).status();
+    };
+    std::fs::rename(&keys, &aside).unwrap();
+    restart_agent();
     assert!(matches!(unlock("alice", Some(Language::English)), Err(Error::Decrypt)));
     assert_eq!(std::fs::read(&entry).unwrap(), written);
 
     // With the key back it holds the secret it held.
-    let exported = directory.join("secret-key.gpg");
-    std::fs::write(&exported, backup).unwrap();
-    gpg(&home, &["--import", exported.to_str().unwrap()]);
+    restart_agent();
+    let _ = std::fs::remove_dir(&keys);
+    std::fs::rename(&aside, &keys).unwrap();
     assert_eq!(unlock("alice", None).unwrap(), secret);
 }
