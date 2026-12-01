@@ -21,6 +21,8 @@ mnemonic = {package = "bip0039", version = "0.14", default-features = false, opt
 
 rand_core = {version = "0.6.3", optional = true}
 # substrate related
+# long junction names are hashed with blake2-256
+blake2 = {version = "0.11", default-features = false, optional = true}
 schnorrkel = {version = "0.11.4", default-features = false, optional = true}# soft derivation in no_std
 rand_chacha = {version = "0.3.1", default-features = false, optional = true}
 
@@ -56,7 +58,7 @@ default = ["substrate"]
 # `sign_msg` of an sr25519 pair is `SigningError::NoRandomness`.
 rand = ["rand_core", "schnorrkel?/getrandom"]
 secp256k1 = ["dep:k256"]
-sr25519 = ["dep:schnorrkel", "dep:rand_chacha"]
+sr25519 = ["dep:schnorrkel", "dep:rand_chacha", "dep:blake2"]
 std = [
   "rand_core/getrandom",
 ]
