@@ -89,16 +89,23 @@
   hex digits, in either case. A list of block hashes (`finalizedBlockHashes`,
   `prunedBlockHashes`, the `archive_v1_hashByHeight` answer) must be a JSON
   array of such strings, and an `initialized` event must name at least one
-  finalized block. Anything else is an `Error::Decode`. Hashes from a node
-  that writes upper-case hex are printed and sent back in lower case.
+  finalized block. Anything else is an `Error::Decode`, except that an empty
+  or `null` `archive_v1_hashByHeight` answer is `Error::BadBlockNumber`, as
+  before. Connecting with `ChainHead::new` fails with the error when the
+  `initialized` event cannot be read. Hashes from a node that writes
+  upper-case hex are printed and sent back in lower case.
 - A follow event that cannot be read, now also for a malformed hash, is an
   `Error::Decode` from `ChainHead::next_chain_event` and from a storage
   read or runtime call that waits for its answer. It is skipped while a
   transaction is watched, archive storage is read, or queued events are
   taken before an operation. After an unreadable `initialized`, `newBlock`
-  or `finalized` event, the next `chainHead` storage read or runtime call,
-  also one at an explicit block hash, follows the chain again first.
-  `header`, `next_chain_event` and archive reads do not.
+  or `finalized` event, the next operation follows the chain again first:
+  a `chainHead` storage read or runtime call, also one at an explicit block
+  hash, `block_info(None)`, or reading the events of a submitted
+  transaction.
+  `header`, `next_chain_event` and archive reads do not. If following again
+  gives no finalized block, an operation that needs one fails with
+  `Error::Node("no finalized block is pinned")`.
 - `submit` returns an `Error::Decode` when a transaction event names a
   malformed block hash, including a `bestChainBlockIncluded` event while it
   waits for finalization, although the transaction was already sent.

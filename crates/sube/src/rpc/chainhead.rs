@@ -2309,6 +2309,33 @@ mod validity_tests {
         })
     }
 
+    /// With no finalized block known, as after a refollow that failed, the
+    /// best block is still asked.
+    #[test]
+    fn without_a_finalized_block_the_best_block_is_asked() {
+        smol::block_on(async {
+            let mut node = Node {
+                answers: vec![(best(), STALE)],
+                ..Node::default()
+            };
+            node.events.push_back((
+                "follow".into(),
+                format!(
+                    r#"{{"event":"initialized","finalizedBlockHashes":["{}"]}}"#,
+                    finalized()
+                ),
+            ));
+            let mut session = ChainHead::new(node).await.expect("follows");
+            session.finalized_hash = None;
+            session.best_hash = Some([0x0b; 32]);
+            assert_eq!(
+                session.validity_error(&[1, 2, 3]).await,
+                Some(ValidityError::Invalid(InvalidTransaction::Stale))
+            );
+            assert_eq!(session.rpc.asked, vec![best()]);
+        });
+    }
+
     #[test]
     fn the_runtime_is_asked_at_the_best_block_where_the_node_validates() {
         let stale = Some(ValidityError::Invalid(InvalidTransaction::Stale));
@@ -2804,6 +2831,11 @@ mod follow_tests {
                 smol::block_on(session.archive_hash_by_height(7))
             };
             assert_eq!(answer(&list(&[upper(0xab)])).unwrap(), [0xab; 32]);
+            // Of several blocks at that height, the first is taken.
+            assert_eq!(
+                answer(&list(&[hash(0xab), hash(0xcd)])).unwrap(),
+                [0xab; 32]
+            );
             assert!(matches!(answer("[]"), Err(crate::Error::BadBlockNumber)));
             assert!(matches!(answer("null"), Err(crate::Error::BadBlockNumber)));
             for bad in [r#"["0x12"]"#, "[5]", r#""0x12""#] {
