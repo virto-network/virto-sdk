@@ -140,6 +140,13 @@
 
 ### Fixed
 
+- Bytes that start with `0x` are hashed as they are. sube read them as hex
+  text: a storage key whose encoding starts with those bytes was hashed as
+  nothing, or as the bytes the rest decodes to, so `System/BlockHash/30768`
+  and `System/BlockHash/96304` asked for one wrong key, and so did an account
+  that starts with them. A signature payload over 256 bytes that starts with
+  them, which is one whose call has pallet index 48 and call index 120, was
+  signed as the hash of something else, a signature the chain refuses.
 - `LibwalletSigner` with `SignatureScheme::Ecdsa` gives the signer the
   blake2-256 hash of the payload, which a chain verifies an ECDSA signature
   against, to sign as it is. It gave the payload, of which libwallet's
