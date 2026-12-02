@@ -391,8 +391,8 @@ pub struct TransactionEvent {
 /// Inclusion/finalization information returned by transaction watch.
 #[derive(Clone, Debug, Default)]
 pub struct TransactionReceipt {
-    pub best_block_hash: Option<String>,
-    pub finalized_block_hash: Option<String>,
+    pub best_block_hash: Option<[u8; 32]>,
+    pub finalized_block_hash: Option<[u8; 32]>,
     pub extrinsic_index: Option<u32>,
     pub dispatch_outcome: DispatchOutcome,
     pub events: Vec<TransactionEvent>,

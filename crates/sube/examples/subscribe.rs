@@ -33,7 +33,7 @@ fn main() -> sube::Result<()> {
                     println!("finalized {} block(s)", hashes.len());
                 }
                 ChainEvent::BestBlock { hash } => {
-                    println!("best block → {hash}");
+                    println!("best block → 0x{}", hex::encode(hash));
                 }
             }
             seen += 1;

@@ -11,11 +11,11 @@ use sube::{ChainProperties, Metadata};
 pub enum ToChain {
     Query(String),
     #[allow(dead_code)]
-    QueryAtHash(String, String),
+    QueryAtHash(String, [u8; 32]),
     /// Prepare `pallet/call` from its SCALE-text body.
     PrepareCall(String, String),
     SubmitPrepared(sube::WaitFor),
-    FetchBlockDetail(String),
+    FetchBlockDetail([u8; 32]),
     #[cfg(feature = "wallet")]
     ImportWallet {
         name: String,
@@ -44,12 +44,12 @@ pub enum FromChain {
     /// is back (`None`).
     Connection(Option<String>),
     Block(BlockInfo),
-    Finalized(Vec<String>),
+    Finalized(Vec<[u8; 32]>),
     StorageResult(String),
     StorageError(String),
     CallPrepared(CallReview),
     CallError(String),
-    BlockDetail(String, String),
+    BlockDetail([u8; 32], String),
     #[cfg(feature = "wallet")]
     ProfilesUpdated(crate::profiles::Profiles, String),
     #[cfg(feature = "wallet")]

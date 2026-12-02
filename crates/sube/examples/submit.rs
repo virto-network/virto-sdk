@@ -53,8 +53,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Submitted remark in {} at index {:?}",
             receipt
                 .finalized_block_hash
-                .as_deref()
-                .unwrap_or("unknown block"),
+                .map(|hash| format!("0x{}", hex::encode(hash)))
+                .unwrap_or_else(|| "unknown block".into()),
             receipt.extrinsic_index
         );
 
@@ -72,8 +72,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Submitted transfer in {}",
             receipt
                 .finalized_block_hash
-                .as_deref()
-                .unwrap_or("unknown block")
+                .map(|hash| format!("0x{}", hex::encode(hash)))
+                .unwrap_or_else(|| "unknown block".into())
         );
 
         Ok(())

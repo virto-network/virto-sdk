@@ -73,6 +73,24 @@
   pallet error types so dispatch errors can be decoded.
 - The minimum supported Rust version is now 1.91, because `smoldot-light` 4.0
   does not build on older compilers.
+- Block hashes are `[u8; 32]`, like `BlockInfo::hash`, instead of hex
+  strings. This covers `hash` and `parent` of `ChainEvent::NewBlock`, `hash`
+  of `ChainEvent::BestBlock`, `hashes` and `pruned` of
+  `ChainEvent::Finalized`, `parent_hash`, `state_root` and `extrinsics_root`
+  of `BlockHeader`, and `best_block_hash` and `finalized_block_hash` of
+  `TransactionReceipt`.
+- `header`, `runtime_call_at` and `query_at_hash` of `Sube`, and `header`,
+  `runtime_call_at` and `get_storage_at_hash` of `ChainHead` and the
+  `ChainSession` trait, take the block hash as `&[u8; 32]`. Callers pass
+  `&hash` from an event; `ChainSession` implementors change their
+  signatures. To print a hash, format it, e.g.
+  `format!("0x{}", hex::encode(hash))`.
+- A block hash from a node must be `0x` and 64 hex digits, in either case;
+  anything else is an `Error::Decode`. A follow event with such a hash fails
+  like other malformed events, or is skipped where those are skipped, and
+  the session follows the chain again at its next operation, so it does
+  not lose track of its pinned blocks. A transaction event with such a
+  hash fails the submission.
 
 ### Added
 

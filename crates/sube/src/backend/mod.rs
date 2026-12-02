@@ -116,13 +116,16 @@ impl crate::rpc::chainhead::ChainSession for AnyBackend {
         }
     }
 
-    async fn header(&mut self, block_hash: &str) -> SubeResult<crate::rpc::chainhead::BlockHeader> {
+    async fn header(
+        &mut self,
+        block_hash: &[u8; 32],
+    ) -> SubeResult<crate::rpc::chainhead::BlockHeader> {
         dispatch!(self, header(block_hash))
     }
 
     async fn runtime_call_at(
         &mut self,
-        block_hash: &str,
+        block_hash: &[u8; 32],
         function: &str,
         call_data: &str,
     ) -> SubeResult<Vec<u8>> {
@@ -139,7 +142,7 @@ impl crate::rpc::chainhead::ChainSession for AnyBackend {
 
     async fn get_storage_at_hash(
         &mut self,
-        block_hash: &str,
+        block_hash: &[u8; 32],
         keys: Vec<crate::RawKey>,
     ) -> SubeResult<Vec<(crate::RawKey, Option<crate::RawValue>)>> {
         dispatch!(self, get_storage_at_hash(block_hash, keys))

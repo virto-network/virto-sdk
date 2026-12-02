@@ -53,7 +53,7 @@ impl Panel {
 
 struct BlockInfo {
     number: u64,
-    hash: String,
+    hash: [u8; 32],
     finalized: bool,
     has_extrinsics: bool,
     event_count: usize,
@@ -62,7 +62,7 @@ struct BlockInfo {
 struct BlockDetail {
     block_idx: usize,
     events: Option<String>,
-    pending_hash: Option<(String, std::time::Instant)>,
+    pending_hash: Option<([u8; 32], std::time::Instant)>,
 }
 
 enum Focus {
@@ -405,7 +405,7 @@ impl App {
             return;
         }
         let idx = self.recent_blocks.len() - 1;
-        let hash = self.recent_blocks[idx].hash.clone();
+        let hash = self.recent_blocks[idx].hash;
         self.block_detail = Some(BlockDetail {
             block_idx: idx,
             events: Some("loading...".into()),
@@ -424,7 +424,7 @@ impl App {
         if new_idx != detail.block_idx {
             detail.block_idx = new_idx;
             detail.events = None;
-            let hash = self.recent_blocks[new_idx].hash.clone();
+            let hash = self.recent_blocks[new_idx].hash;
             detail.pending_hash = Some((hash, std::time::Instant::now()));
         }
     }
@@ -433,7 +433,7 @@ impl App {
         let should_fetch = self.block_detail.as_ref().and_then(|d| {
             d.pending_hash.as_ref().and_then(|(hash, when)| {
                 if when.elapsed() >= std::time::Duration::from_millis(200) {
-                    Some(hash.clone())
+                    Some(*hash)
                 } else {
                     None
                 }

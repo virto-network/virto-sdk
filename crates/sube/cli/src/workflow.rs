@@ -1039,9 +1039,10 @@ pub fn review_text(
 }
 
 pub fn receipt_json(receipt: &sube::TransactionReceipt) -> serde_json::Value {
+    let hex_hash = |hash: &Option<[u8; 32]>| hash.map(|hash| format!("0x{}", hex::encode(hash)));
     serde_json::json!({
-        "bestBlockHash": receipt.best_block_hash,
-        "finalizedBlockHash": receipt.finalized_block_hash,
+        "bestBlockHash": hex_hash(&receipt.best_block_hash),
+        "finalizedBlockHash": hex_hash(&receipt.finalized_block_hash),
         "extrinsicIndex": receipt.extrinsic_index,
         "dispatchOutcome": format!("{:?}", receipt.dispatch_outcome),
         "eventsError": receipt.events_error,
@@ -1166,6 +1167,32 @@ pub fn pass_profile<'a>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn receipt_json_writes_block_hashes_as_lower_case_hex() {
+        let receipt = sube::TransactionReceipt {
+            best_block_hash: Some([0xab; 32]),
+            extrinsic_index: Some(2),
+            dispatch_outcome: sube::DispatchOutcome::Success,
+            ..Default::default()
+        };
+        let expected = r#"{
+            "bestBlockHash": "0xabababababababababababababababababababababababababababababababab",
+            "finalizedBlockHash": null,
+            "extrinsicIndex": 2,
+            "dispatchOutcome": "Success",
+            "eventsError": null,
+            "events": []
+        }"#;
+        assert_eq!(
+            receipt_json(&receipt),
+            serde_json::from_str::<serde_json::Value>(expected).unwrap()
+        );
+        assert_eq!(
+            receipt_json(&receipt)["bestBlockHash"].to_string(),
+            r#""0xabababababababababababababababababababababababababababababababab""#
+        );
+    }
+
     #[cfg(feature = "pass")]
     #[test]
     fn user_ids_are_the_sha256_of_the_name() {
@@ -1219,7 +1246,7 @@ mod tests {
     #[cfg(feature = "pass")]
     fn finalized_receipt() -> sube::TransactionReceipt {
         sube::TransactionReceipt {
-            finalized_block_hash: Some("0x01".into()),
+            finalized_block_hash: Some([1; 32]),
             dispatch_outcome: sube::DispatchOutcome::Success,
             ..Default::default()
         }
