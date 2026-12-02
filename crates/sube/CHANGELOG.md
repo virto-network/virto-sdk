@@ -74,23 +74,36 @@
 - The minimum supported Rust version is now 1.91, because `smoldot-light` 4.0
   does not build on older compilers.
 - Block hashes are `[u8; 32]`, like `BlockInfo::hash`, instead of hex
-  strings. This covers `hash` and `parent` of `ChainEvent::NewBlock`, `hash`
-  of `ChainEvent::BestBlock`, `hashes` and `pruned` of
-  `ChainEvent::Finalized`, `parent_hash`, `state_root` and `extrinsics_root`
-  of `BlockHeader`, and `best_block_hash` and `finalized_block_hash` of
-  `TransactionReceipt`.
+  strings: `hash` and `parent` of `ChainEvent::NewBlock`, `hash` of
+  `ChainEvent::BestBlock`, `hashes` and `pruned` of `ChainEvent::Finalized`,
+  `parent_hash` of `BlockHeader`, and `best_block_hash` and
+  `finalized_block_hash` of `TransactionReceipt`. So are the `state_root`
+  and `extrinsics_root` hashes of `BlockHeader`.
 - `header`, `runtime_call_at` and `query_at_hash` of `Sube`, and `header`,
   `runtime_call_at` and `get_storage_at_hash` of `ChainHead` and the
   `ChainSession` trait, take the block hash as `&[u8; 32]`. Callers pass
   `&hash` from an event; `ChainSession` implementors change their
   signatures. To print a hash, format it, e.g.
   `format!("0x{}", hex::encode(hash))`.
-- A block hash from a node must be `0x` and 64 hex digits, in either case;
-  anything else is an `Error::Decode`. A follow event with such a hash fails
-  like other malformed events, or is skipped where those are skipped, and
-  the session follows the chain again at its next operation, so it does
-  not lose track of its pinned blocks. A transaction event with such a
-  hash fails the submission.
+- A block hash from a node, the genesis hash included, must be `0x` and 64
+  hex digits, in either case. A list of block hashes (`finalizedBlockHashes`,
+  `prunedBlockHashes`, the `archive_v1_hashByHeight` answer) must be a JSON
+  array of such strings, and an `initialized` event must name at least one
+  finalized block. Anything else is an `Error::Decode`. Hashes from a node
+  that writes upper-case hex are printed and sent back in lower case.
+- A follow event that cannot be read, now also for a malformed hash, is an
+  `Error::Decode` from `ChainHead::next_chain_event` and from a storage
+  read or runtime call that waits for its answer. It is skipped while a
+  transaction is watched, archive storage is read, or queued events are
+  taken before an operation. After an unreadable `initialized`, `newBlock`
+  or `finalized` event, the next `chainHead` storage read or runtime call,
+  also one at an explicit block hash, follows the chain again first.
+  `header`, `next_chain_event` and archive reads do not.
+- `submit` returns an `Error::Decode` when a transaction event names a
+  malformed block hash, including a `bestChainBlockIncluded` event while it
+  waits for finalization, although the transaction was already sent.
+- A `finalized` event that names no finalized block keeps the current
+  finalized block pinned; only its pruned blocks are unpinned.
 
 ### Added
 

@@ -65,8 +65,12 @@ pub struct ChainHead<R> {
     /// Block hashes that are pinned on the server but we don't need.
     /// Unpinned lazily in bulk before each operation.
     pending_unpin: Vec<[u8; 32]>,
-    /// Set when a finalized event arrives after flush — means finalized_hash
-    /// points to an already-unpinned block and we need to refollow.
+    /// Set when the follow subscription stopped, or when a follow event
+    /// that pins or unpins blocks could not be read. Only
+    /// `prepare_operation` acts on it: it follows the chain again before
+    /// the next storage read or runtime call, at the finalized block or at
+    /// an explicit hash. `header`, `next_chain_event` and archive reads do
+    /// not.
     needs_refollow: bool,
     /// A block kept pinned even when it is queued for unpinning, e.g. a
     /// transaction's block while its events are read.
@@ -134,62 +138,6 @@ enum FollowEvent<'a> {
     },
 }
 
-/// Extract a JSON array of quoted strings as borrowed slices.
-///
-/// Finds `marker` in `json`, parses the `[...]` that follows, and returns
-/// each quoted element as a `&str` borrowing from `json`. Zero allocation
-/// for the strings themselves. Safe for hex hashes and identifiers.
-fn extract_str_array<'a>(json: &'a str, marker: &str) -> Vec<&'a str> {
-    let marker_pos = match json.find(marker) {
-        Some(p) => p + marker.len(),
-        None => return Vec::new(),
-    };
-    let rest = json[marker_pos..].trim_start();
-    if !rest.starts_with('[') {
-        return Vec::new();
-    }
-    // Find the offset of the array content within the original json
-    let arr_start = json.len() - rest.len();
-    // Find matching `]`
-    let mut depth = 0;
-    let mut arr_end = arr_start;
-    for (i, ch) in rest.char_indices() {
-        match ch {
-            '[' => depth += 1,
-            ']' => {
-                depth -= 1;
-                if depth == 0 {
-                    arr_end = arr_start + i;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let inner = &json[arr_start + 1..arr_end];
-    let mut result = Vec::new();
-    let bytes = inner.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b' ' | b',' | b'\n' | b'\r' | b'\t' => i += 1,
-            b'"' => {
-                i += 1;
-                let start = i;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += 1;
-                }
-                result.push(&inner[start..i]);
-                if i < bytes.len() {
-                    i += 1;
-                }
-            }
-            _ => break,
-        }
-    }
-    result
-}
-
 /// Deserialize storage items from a JSON `"items":[...]` array.
 ///
 /// Each item is `{"key":"0x...","value":"0x..."}` with optional value.
@@ -239,12 +187,38 @@ fn parse_block_hash(field: &str, text: &str) -> crate::Result<[u8; 32]> {
     Ok(hash)
 }
 
-/// The block hashes in the JSON array after `marker`.
-fn parse_block_hashes(json: &str, marker: &str, field: &str) -> crate::Result<Vec<[u8; 32]>> {
-    extract_str_array(json, marker)
-        .into_iter()
-        .map(|hash| parse_block_hash(field, hash))
+/// The block hashes in `array`, a raw JSON array whose every element must
+/// be a block hash string.
+fn parse_hash_array(array: &str, field: &str) -> crate::Result<Vec<[u8; 32]>> {
+    let not_hashes = || crate::Error::Decode(format!("{field} is not an array of block hashes"));
+    let inner = array
+        .trim()
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .ok_or_else(not_hashes)?
+        .trim();
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A block hash has no comma, so any element that holds one fails below.
+    inner
+        .split(',')
+        .map(|element| {
+            let hash = element
+                .trim()
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .ok_or_else(not_hashes)?;
+            parse_block_hash(field, hash)
+        })
         .collect()
+}
+
+/// The block hashes in the required array field `field` of `json`.
+fn parse_block_hashes(json: &str, field: &str) -> crate::Result<Vec<[u8; 32]>> {
+    let array = extract_json_object(json, &format!("\"{field}\":"))
+        .ok_or_else(|| crate::Error::Decode(format!("missing {field}")))?;
+    parse_hash_array(&array, field)
 }
 
 /// The block hash in the JSON string field after `marker`.
@@ -254,12 +228,12 @@ fn json_block_hash(json: &str, marker: &str, field: &str) -> crate::Result<[u8; 
     parse_block_hash(field, hash)
 }
 
-/// Whether a follow event pins, unpins or reports blocks, so that missing
-/// it leaves a session's view of the chain wrong.
+/// Whether a follow event pins or unpins blocks, so that missing it leaves
+/// a session's pins unknown. `bestBlockChanged` does neither.
 fn is_block_event(json: &str) -> bool {
     matches!(
         extract_json_str(json, "\"event\":\""),
-        Some("initialized" | "newBlock" | "bestBlockChanged" | "finalized")
+        Some("initialized" | "newBlock" | "finalized")
     )
 }
 
@@ -267,13 +241,17 @@ fn parse_follow_event(json: &str) -> Result<FollowEvent<'_>, crate::Error> {
     let event = extract_json_str(json, "\"event\":\"")
         .ok_or_else(|| crate::Error::Decode("missing event field".into()))?;
     match event {
-        "initialized" => Ok(FollowEvent::Initialized {
-            finalized_block_hashes: parse_block_hashes(
-                json,
-                "\"finalizedBlockHashes\":",
-                "finalizedBlockHashes",
-            )?,
-        }),
+        "initialized" => {
+            let finalized_block_hashes = parse_block_hashes(json, "finalizedBlockHashes")?;
+            if finalized_block_hashes.is_empty() {
+                return Err(crate::Error::Decode(
+                    "initialized event has no finalizedBlockHashes".into(),
+                ));
+            }
+            Ok(FollowEvent::Initialized {
+                finalized_block_hashes,
+            })
+        }
         "newBlock" => Ok(FollowEvent::NewBlock {
             block_hash: json_block_hash(json, "\"blockHash\":\"", "blockHash")?,
             parent_block_hash: json_block_hash(json, "\"parentBlockHash\":\"", "parentBlockHash")?,
@@ -284,16 +262,8 @@ fn parse_follow_event(json: &str) -> Result<FollowEvent<'_>, crate::Error> {
             best_block_hash: json_block_hash(json, "\"bestBlockHash\":\"", "bestBlockHash")?,
         }),
         "finalized" => Ok(FollowEvent::Finalized {
-            finalized_block_hashes: parse_block_hashes(
-                json,
-                "\"finalizedBlockHashes\":",
-                "finalizedBlockHashes",
-            )?,
-            pruned_block_hashes: parse_block_hashes(
-                json,
-                "\"prunedBlockHashes\":",
-                "prunedBlockHashes",
-            )?,
+            finalized_block_hashes: parse_block_hashes(json, "finalizedBlockHashes")?,
+            pruned_block_hashes: parse_block_hashes(json, "prunedBlockHashes")?,
         }),
         "stop" => Ok(FollowEvent::Stop),
         "operationCallDone" => Ok(FollowEvent::OperationCallDone {
@@ -440,7 +410,8 @@ fn parse_tx_event(json: &str) -> Result<TxEvent<'_>, crate::Error> {
 }
 
 /// The block a transaction event names, `None` when it names none. A
-/// malformed block hash is an error, not a retraction.
+/// block without a string `hash` or a numeric `index` also reads as
+/// `None`; a `hash` string that is not a block hash is an error.
 fn parse_tx_block(json: &str) -> crate::Result<Option<TxBlock>> {
     let Some(block) = extract_json_object(json, "\"block\":") else {
         return Ok(None);
@@ -471,8 +442,8 @@ impl<R> ChainHead<R> {
             .ok_or_else(|| crate::Error::Node("no finalized block is pinned".into()))
     }
 
-    /// Note a follow event that doesn't parse. One that reports blocks
-    /// leaves this session's pins unknown, so the chain is followed again.
+    /// Note a follow event that doesn't parse. After one that pins or
+    /// unpins blocks, `prepare_operation` follows the chain again.
     fn follow_event_unreadable(&mut self, json: &str, error: &crate::Error) {
         log::warn!("follow event: {error}");
         if is_block_event(json) {
@@ -498,15 +469,8 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
             .await
             .map_err(|e| crate::Error::Node(e.to_string()))?;
         let genesis_hex = result_as_str(&result)
-            .map(Into::into)
             .ok_or_else(|| crate::Error::Decode("genesis hash not a string".into()))?;
-
-        let mut genesis_hash = [0u8; 32];
-        hex::decode_to_slice(
-            <String as AsRef<str>>::as_ref(&genesis_hex).trim_start_matches("0x"),
-            &mut genesis_hash,
-        )
-        .map_err(|_| crate::Error::Decode("genesis hash hex decode failed".into()))?;
+        let genesis_hash = parse_block_hash("genesis hash", genesis_hex)?;
 
         let follow_sub_id = rpc
             .subscribe("chainHead_v1_follow", "[true]")
@@ -701,7 +665,10 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
                 finalized_block_hashes,
                 pruned_block_hashes,
             } => {
-                if let Some(old) = self.finalized_hash.take() {
+                // With no finalized hashes the current finalized block stays.
+                if !finalized_block_hashes.is_empty()
+                    && let Some(old) = self.finalized_hash.take()
+                {
                     self.pending_unpin.push(old);
                 }
                 for h in &pruned_block_hashes {
@@ -732,9 +699,10 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
         }
     }
 
-    /// Drain queued events, flush all pending unpins, ensure we have a pinned
-    /// finalized block. If the subscription was stopped, re-subscribe.
-    async fn prepare_operation(&mut self) -> crate::Result<[u8; 32]> {
+    /// Drain queued events and flush all pending unpins. If the
+    /// subscription was stopped or a block event could not be read,
+    /// follow the chain again.
+    async fn prepare_operation(&mut self) -> crate::Result<()> {
         let mut stopped = false;
 
         while let Some((sub_id, event_json)) = self.rpc.try_next_event() {
@@ -776,6 +744,13 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
             self.flush_unpins().await;
         }
 
+        Ok(())
+    }
+
+    /// [`prepare_operation`](Self::prepare_operation), then the pinned
+    /// finalized block to operate at.
+    async fn prepare_at_finalized(&mut self) -> crate::Result<[u8; 32]> {
+        self.prepare_operation().await?;
         self.finalized()
     }
 
@@ -928,7 +903,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
 
     /// Send a storage query and wait for results.
     async fn storage(&mut self, keys: &[String]) -> crate::Result<Vec<StorageItem>> {
-        let hash = self.prepare_operation().await?;
+        let hash = self.prepare_at_finalized().await?;
         self.storage_with_hash(&hash, keys).await
     }
 
@@ -954,7 +929,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
                 &format!(
                     r#"["{}","{}",{},null]"#,
                     self.follow_sub_id,
-                    to_hex(hash.as_slice()),
+                    to_hex(hash),
                     items_json
                 ),
             )
@@ -980,7 +955,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
 
     /// Query storage using descendantsValues type.
     async fn storage_descendants(&mut self, prefix: &str) -> crate::Result<Vec<StorageItem>> {
-        let hash = self.prepare_operation().await?;
+        let hash = self.prepare_at_finalized().await?;
         let items_json = format!(r#"[{{"key":"{}","type":"descendantsValues"}}]"#, prefix);
 
         let result = self
@@ -990,7 +965,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
                 &format!(
                     r#"["{}","{}",{},null]"#,
                     self.follow_sub_id,
-                    to_hex(hash.as_slice()),
+                    to_hex(&hash),
                     items_json
                 ),
             )
@@ -1028,7 +1003,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
 
     /// Execute a runtime call at the current finalized block.
     async fn runtime_call(&mut self, function: &str, call_data: &str) -> crate::Result<Vec<u8>> {
-        let hash = self.prepare_operation().await?;
+        let hash = self.prepare_at_finalized().await?;
         self.runtime_call_with_hash(&hash, function, call_data)
             .await
     }
@@ -1084,17 +1059,15 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
             .await
             .map_err(|e| crate::Error::Node(format!("archive_v1_hashByHeight: {e}")))?;
 
-        // Returns an array of hashes (usually one for canonical chain).
-        // The result is the raw JSON array, e.g. `["0xabc..."]`.
-        // Wrap it so extract_str_array can find the array via a marker.
-        let wrapped = format!(r#"{{"v":{}}}"#, result.trim());
-        let hashes = extract_str_array(&wrapped, "\"v\":");
-
-        let hash = hashes
+        // An array of hashes (usually one for the canonical chain), empty
+        // or `null` when there is no block at that height.
+        if result.trim() == "null" {
+            return Err(crate::Error::BadBlockNumber);
+        }
+        parse_hash_array(&result, "archive_v1_hashByHeight result")?
             .into_iter()
             .next()
-            .ok_or(crate::Error::BadBlockNumber)?;
-        parse_block_hash("archive_v1_hashByHeight result", hash)
+            .ok_or(crate::Error::BadBlockNumber)
     }
 
     /// Query storage at a historical block via `archive_v1_storage` (subscription-based).
@@ -1229,14 +1202,17 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
     /// best block, which is where a node validates what it is sent, or at
     /// the finalized one when the best block is unknown or cannot be asked.
     async fn validity_error(&mut self, ext: &[u8]) -> Option<crate::ValidityError> {
-        let finalized = self.prepare_operation().await.ok()?;
+        self.prepare_operation().await.ok()?;
+        let finalized = self.finalized_hash;
         let mut output = None;
         if let Some(best) = self.best_hash
-            && best != finalized
+            && Some(best) != finalized
         {
             output = self.validate_at(&best, ext).await;
         }
-        if output.is_none() {
+        if output.is_none()
+            && let Some(finalized) = finalized
+        {
             output = self.validate_at(&finalized, ext).await;
         }
         match output?.split_first() {
@@ -1603,7 +1579,7 @@ impl<R: Rpc + RpcSubscription> crate::Backend for ChainHead<R> {
                 // Take the follow events already delivered first: blocks
                 // finalized since the last operation would otherwise be
                 // missed, and a transaction anchored at a stale head.
-                let finalized_hash = self.prepare_operation().await?;
+                let finalized_hash = self.prepare_at_finalized().await?;
                 let header = self.header(&finalized_hash).await?;
                 Ok(meta::BlockInfo {
                     number: header.number,
@@ -2198,12 +2174,6 @@ mod validity_tests {
         events: VecDeque<(String, String)>,
         answers: Vec<(String, &'static str)>,
         asked: Vec<String>,
-        /// The params of each `chainHead_v1_unpin` request.
-        unpinned: Vec<String>,
-        /// How many times the chain was followed.
-        follows: usize,
-        /// The `initialized` event a new follow subscription starts with.
-        initialized: Option<String>,
     }
 
     impl Rpc for Node {
@@ -2214,6 +2184,11 @@ mod validity_tests {
                     let asked = |block: &str| params.contains(&format!("\"{block}\",\"Tagged"));
                     let block = [best(), finalized()].into_iter().find(|b| asked(b));
                     let block = block.expect("a block of this chain");
+                    if params.contains("_validate_transaction") {
+                        // The call data ends with the block it validates at.
+                        let at = format!("{}\"]", &block[2..]);
+                        assert!(params.ends_with(&at), "{params}");
+                    }
                     self.asked.push(block.clone());
                     let answer = self.answers.iter().find(|(at, _)| *at == block);
                     let Some((_, output)) = answer else {
@@ -2228,10 +2203,6 @@ mod validity_tests {
                     self.events.push_back(("follow".into(), event));
                     Ok(r#"{"result":"started","operationId":"op"}"#.into())
                 }
-                "chainHead_v1_unpin" => {
-                    self.unpinned.push(params.into());
-                    Ok("null".into())
-                }
                 _ => Ok("null".into()),
             }
         }
@@ -2240,10 +2211,6 @@ mod validity_tests {
     impl RpcSubscription for Node {
         async fn subscribe(&mut self, method: &str, _: &str) -> crate::rpc::RpcResult<String> {
             Ok(if method == "chainHead_v1_follow" {
-                self.follows += 1;
-                if let Some(event) = self.initialized.take() {
-                    self.events.push_back(("follow".into(), event));
-                }
                 "follow".into()
             } else {
                 "tx".into()
@@ -2368,54 +2335,179 @@ mod validity_tests {
         // No answer anywhere is no reason.
         assert_eq!(refused(None, &[]), (None, vec![finalized()]));
     }
+}
 
-    fn initialized(hashes: &[&str]) -> String {
-        let hashes: Vec<String> = hashes.iter().map(|h| format!("\"{h}\"")).collect();
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+    use crate::rpc::RpcResult;
+
+    /// A node that gives each follow subscription a new id, records every
+    /// request and answers each operation at once.
+    #[derive(Default)]
+    struct Wire {
+        events: VecDeque<(String, String)>,
+        requests: Vec<String>,
+        follows: usize,
+        operations: usize,
+        /// The events each new follow subscription starts with, in turn.
+        on_follow: VecDeque<Vec<String>>,
+        genesis: Option<String>,
+        hash_by_height: Option<String>,
+    }
+
+    impl Wire {
+        fn follow_id(&self) -> String {
+            format!("f{}", self.follows)
+        }
+        /// Send `event` on the current follow subscription.
+        fn follow_event(&mut self, event: String) {
+            let id = self.follow_id();
+            self.events.push_back((id, event));
+        }
+        fn operation(&mut self, done: &str) -> RpcResult<String> {
+            self.operations += 1;
+            let id = format!("op{}", self.operations);
+            self.follow_event(format!(
+                r#"{{"event":"{done}","operationId":"{id}","output":"0x"}}"#
+            ));
+            Ok(format!(r#"{{"result":"started","operationId":"{id}"}}"#))
+        }
+    }
+
+    impl Rpc for Wire {
+        async fn rpc(&mut self, method: &str, params: &str) -> RpcResult<String> {
+            if method == "chainSpec_v1_genesisHash" {
+                return Ok(self.genesis.clone().unwrap_or(format!("\"{}\"", hash(0))));
+            }
+            self.requests.push(format!("{method} {params}"));
+            match method {
+                "chainHead_v1_storage" => self.operation("operationStorageDone"),
+                "chainHead_v1_call" => self.operation("operationCallDone"),
+                "chainHead_v1_header" => {
+                    let mut header = vec![0x11; 32];
+                    header.push(4); // Compact(1)
+                    header.extend([0x22; 32]);
+                    header.extend([0x33; 32]);
+                    header.push(0); // no digest items
+                    Ok(format!("\"{}\"", to_hex(&header)))
+                }
+                "archive_v1_hashByHeight" => Ok(self.hash_by_height.clone().unwrap_or("[]".into())),
+                _ => Ok("null".into()),
+            }
+        }
+    }
+
+    impl RpcSubscription for Wire {
+        async fn subscribe(&mut self, method: &str, params: &str) -> RpcResult<String> {
+            self.requests.push(format!("{method} {params}"));
+            Ok(match method {
+                "chainHead_v1_follow" => {
+                    self.follows += 1;
+                    for event in self.on_follow.pop_front().unwrap_or_default() {
+                        self.follow_event(event);
+                    }
+                    self.follow_id()
+                }
+                "archive_v1_storage" => {
+                    let done = r#"{"event":"storageDone"}"#.to_string();
+                    self.events.push_back(("archive".into(), done));
+                    "archive".into()
+                }
+                _ => "tx".into(),
+            })
+        }
+        async fn next_event(&mut self) -> Option<(String, String)> {
+            self.events.pop_front()
+        }
+        fn try_next_event(&mut self) -> Option<(String, String)> {
+            self.events.pop_front()
+        }
+        async fn unsubscribe(&mut self, method: &str, id: &str) -> RpcResult<()> {
+            self.requests.push(format!("{method} {id}"));
+            Ok(())
+        }
+    }
+
+    fn hash(byte: u8) -> String {
+        format!("0x{}", hex::encode([byte; 32]))
+    }
+    fn upper(byte: u8) -> String {
+        format!("0x{}", hex::encode_upper([byte; 32]))
+    }
+    fn list(hashes: &[String]) -> String {
+        let quoted: Vec<String> = hashes.iter().map(|h| format!("\"{h}\"")).collect();
+        format!("[{}]", quoted.join(","))
+    }
+    fn initialized(hashes: &[String]) -> String {
         format!(
-            r#"{{"event":"initialized","finalizedBlockHashes":[{}]}}"#,
-            hashes.join(",")
+            r#"{{"event":"initialized","finalizedBlockHashes":{}}}"#,
+            list(hashes)
+        )
+    }
+    fn new_block(block: &str, parent: &str) -> String {
+        format!(
+            r#"{{"event":"newBlock","blockHash":"{block}","parentBlockHash":"{parent}","newRuntime":null}}"#
+        )
+    }
+    fn best_block(block: &str) -> String {
+        format!(r#"{{"event":"bestBlockChanged","bestBlockHash":"{block}"}}"#)
+    }
+    fn finalized(hashes: &[String], pruned: &[String]) -> String {
+        format!(
+            r#"{{"event":"finalized","finalizedBlockHashes":{},"prunedBlockHashes":{}}}"#,
+            list(hashes),
+            list(pruned)
         )
     }
 
-    fn follow(event: String) -> (String, String) {
-        ("follow".into(), event)
+    /// A session whose follow subscriptions start with `on_follow`, in turn.
+    fn session(on_follow: Vec<Vec<String>>) -> ChainHead<Wire> {
+        let node = Wire {
+            on_follow: on_follow.into(),
+            ..Wire::default()
+        };
+        smol::block_on(ChainHead::new(node)).expect("follows")
+    }
+
+    fn unpins(session: &ChainHead<Wire>) -> Vec<&String> {
+        let requests = session.rpc.requests.iter();
+        requests
+            .filter(|r| r.starts_with("chainHead_v1_unpin"))
+            .collect()
     }
 
     #[test]
-    fn blocks_are_unpinned_by_hash_bytes_except_the_held_one() {
+    fn blocks_are_unpinned_by_hash_except_the_held_one() {
         smol::block_on(async {
-            let (a, b, c, d) = (
-                format!("0x{}", "aa".repeat(32)),
-                format!("0x{}", "bb".repeat(32)),
-                format!("0x{}", "cc".repeat(32)),
-                format!("0x{}", "dd".repeat(32)),
-            );
-            let mut node = Node::default();
-            node.events.push_back(follow(initialized(&[&a, &b])));
-            let mut session = ChainHead::new(node).await.expect("follows");
+            let mut session = session(vec![vec![initialized(&[hash(0xaa), hash(0xbb)])]]);
             assert_eq!(session.finalized_hash, Some([0xbb; 32]));
 
             // Upper-case hex from the node names the same blocks.
-            session.rpc.events.push_back(follow(format!(
-                r#"{{"event":"finalized","finalizedBlockHashes":["{}"],"prunedBlockHashes":["{}"]}}"#,
-                c.to_uppercase().replace("0X", "0x"),
-                d
-            )));
-            session.held = Some([0xdd; 32]);
-            assert_eq!(session.prepare_operation().await.unwrap(), [0xcc; 32]);
+            session
+                .rpc
+                .follow_event(finalized(&[hash(0xcc), upper(0xdd)], &[upper(0xee)]));
+            session.held = Some([0xee; 32]);
+            session.prepare_operation().await.unwrap();
+            assert_eq!(session.finalized_hash, Some([0xdd; 32]));
+            let (a, b, c, e) = (hash(0xaa), hash(0xbb), hash(0xcc), hash(0xee));
             assert_eq!(
-                session.rpc.unpinned,
-                [format!(r#"["follow",["{a}","{b}"]]"#)]
+                unpins(&session),
+                [&format!(r#"chainHead_v1_unpin ["f1",["{a}","{b}","{c}"]]"#)]
             );
-            assert_eq!(session.pending_unpin, [[0xdd; 32]]);
+            assert_eq!(session.pending_unpin, [[0xee; 32]]);
 
             session.held = None;
-            assert_eq!(session.prepare_operation().await.unwrap(), [0xcc; 32]);
-            assert_eq!(session.rpc.unpinned[1], format!(r#"["follow",["{d}"]]"#));
+            session.prepare_operation().await.unwrap();
+            assert_eq!(
+                unpins(&session)[1],
+                &format!(r#"chainHead_v1_unpin ["f1",["{e}"]]"#)
+            );
             assert!(session.pending_unpin.is_empty());
             match session.try_next_chain_event() {
                 Some(ChainEvent::Finalized { hashes, pruned }) => {
-                    assert_eq!((hashes, pruned), (vec![[0xcc; 32]], vec![[0xdd; 32]]));
+                    assert_eq!(hashes, [[0xcc; 32], [0xdd; 32]]);
+                    assert_eq!(pruned, [[0xee; 32]]);
                 }
                 other => panic!("{other:?}"),
             }
@@ -2423,45 +2515,324 @@ mod validity_tests {
     }
 
     #[test]
-    fn a_malformed_block_event_makes_the_session_follow_again() {
+    fn the_finalized_block_stays_pinned_when_an_event_names_it_again_or_none() {
         smol::block_on(async {
-            let (a, b) = (
-                format!("0x{}", "aa".repeat(32)),
-                format!("0x{}", "bb".repeat(32)),
+            let mut session = session(vec![vec![initialized(&[hash(0xaa)])]]);
+            session.rpc.follow_event(finalized(&[hash(0xaa)], &[]));
+            session.prepare_operation().await.unwrap();
+            assert_eq!(session.finalized_hash, Some([0xaa; 32]));
+            assert!(unpins(&session).is_empty());
+
+            // No finalized hashes: only the pruned blocks are unpinned.
+            session.rpc.follow_event(finalized(&[], &[hash(0xbb)]));
+            session.prepare_operation().await.unwrap();
+            assert_eq!(session.finalized_hash, Some([0xaa; 32]));
+            let b = hash(0xbb);
+            assert_eq!(
+                unpins(&session),
+                [&format!(r#"chainHead_v1_unpin ["f1",["{b}"]]"#)]
             );
-            let mut node = Node::default();
-            node.events.push_back(follow(initialized(&[&a])));
-            let mut session = ChainHead::new(node).await.expect("follows");
             assert_eq!(session.rpc.follows, 1);
+        });
+    }
 
-            // Not about blocks: skipped, as before.
-            session.rpc.events.push_back(follow(
-                r#"{"event":"operationBodyDone","operationId":"op","value":[]}"#.into(),
-            ));
-            assert_eq!(session.prepare_operation().await.unwrap(), [0xaa; 32]);
-            assert_eq!(session.rpc.follows, 1);
+    #[test]
+    fn hash_arrays_hold_only_block_hashes() {
+        let (good, bad) = (hash(0xb1), "0x12");
+        let events = [
+            r#"{"event":"finalized","finalizedBlockHashes":[5],"prunedBlockHashes":[]}"#.into(),
+            r#"{"event":"finalized","finalizedBlockHashes":null,"prunedBlockHashes":[]}"#.into(),
+            r#"{"event":"finalized","prunedBlockHashes":[]}"#.into(),
+            format!(r#"{{"event":"finalized","finalizedBlockHashes":["{good}"]}}"#),
+            r#"{"event":"finalized"}"#.into(),
+            format!(
+                r#"{{"event":"finalized","finalizedBlockHashes":["{good}",5,"{good}"],"prunedBlockHashes":[]}}"#
+            ),
+            format!(
+                r#"{{"event":"finalized","finalizedBlockHashes":[["{good}"]],"prunedBlockHashes":[]}}"#
+            ),
+            format!(
+                r#"{{"event":"finalized","finalizedBlockHashes":"{good}","prunedBlockHashes":[]}}"#
+            ),
+            format!(
+                r#"{{"event":"finalized","finalizedBlockHashes":["{good}"],"prunedBlockHashes":["{bad}"]}}"#
+            ),
+            initialized(&[]),
+            r#"{"event":"initialized","finalizedBlockHashes":null}"#.into(),
+            r#"{"event":"initialized"}"#.into(),
+        ];
+        for event in &events {
+            assert!(
+                matches!(parse_follow_event(event), Err(crate::Error::Decode(_))),
+                "{event}"
+            );
+        }
+        // An unreadable array is an unreadable block event.
+        for event in events {
+            let mut session = session(vec![
+                vec![initialized(&[hash(0xa1)])],
+                vec![initialized(&[hash(0xf1)])],
+            ]);
+            session.rpc.follow_event(new_block(&good, &hash(0xa1)));
+            session.rpc.follow_event(event.clone());
+            smol::block_on(session.prepare_operation()).unwrap();
+            assert_eq!(session.rpc.follows, 2, "{event}");
+            assert_eq!(session.finalized_hash, Some([0xf1; 32]), "{event}");
+            assert!(unpins(&session).is_empty(), "{event}");
+        }
+    }
 
-            // A finalized event this session can't read leaves its pins
-            // unknown, so it follows the chain again.
-            session.rpc.events.push_back(follow(format!(
-                r#"{{"event":"finalized","finalizedBlockHashes":["{b}"],"prunedBlockHashes":["0x12"]}}"#
-            )));
-            session.rpc.initialized = Some(initialized(&[&b]));
-            assert_eq!(session.prepare_operation().await.unwrap(), [0xbb; 32]);
-            assert_eq!(session.rpc.follows, 2);
+    #[test]
+    fn unreadable_events_that_pin_or_unpin_blocks_make_the_session_follow_again() {
+        let bad = "0x12";
+        let cases = [
+            (initialized(&[bad.into()]), 2),
+            (new_block(bad, &hash(0xa1)), 2),
+            (new_block(&hash(0xb1), bad), 2),
+            (finalized(&[bad.into()], &[]), 2),
+            (finalized(&[hash(0xb1)], &[bad.into()]), 2),
+            // The best block is pinned by the events that report it.
+            (best_block(bad), 1),
+            (
+                r#"{"event":"operationBodyDone","operationId":"x","value":[]}"#.into(),
+                1,
+            ),
+        ];
+        for (event, follows) in cases {
+            let mut session = session(vec![
+                vec![initialized(&[hash(0xa1)])],
+                vec![initialized(&[hash(0xa2)])],
+            ]);
+            session.rpc.follow_event(event.clone());
+            smol::block_on(session.prepare_operation()).unwrap();
+            assert_eq!(session.rpc.follows, follows, "{event}");
+        }
+    }
+
+    #[test]
+    fn a_refollow_starts_over_on_the_new_subscription() {
+        smol::block_on(async {
+            let mut session = session(vec![
+                vec![initialized(&[hash(0xaa), hash(0xbb)])],
+                vec![initialized(&[hash(0xdd)])],
+            ]);
+            session.rpc.follow_event(best_block(&hash(0xcc)));
+            // A held block stays queued past the flush before the refollow.
+            session.held = Some([0xaa; 32]);
+            session.rpc.follow_event(finalized(&["0x12".into()], &[]));
+            session.prepare_operation().await.unwrap();
+            assert_eq!(
+                (session.rpc.follows, session.follow_sub_id.as_str()),
+                (2, "f2")
+            );
+            assert_eq!(session.finalized_hash, Some([0xdd; 32]));
+            assert_eq!(session.best_hash, None);
             assert!(session.pending_unpin.is_empty());
+            assert!(
+                session
+                    .rpc
+                    .requests
+                    .contains(&"chainHead_v1_unfollow f1".to_string())
+            );
+            assert!(unpins(&session).is_empty());
+            session.held = None;
 
-            // Waiting for chain events reports it as an error.
-            session.rpc.events.push_back(follow(format!(
-                r#"{{"event":"newBlock","blockHash":"0x12","parentBlockHash":"{b}","newRuntime":null}}"#
-            )));
+            // Events of the old subscription are not this session's.
+            let stale = finalized(&[hash(0xee)], &[]);
+            session.rpc.events.push_back(("f1".into(), stale));
+            session.prepare_operation().await.unwrap();
+            assert_eq!(session.finalized_hash, Some([0xdd; 32]));
+
+            // The best block event read before the refollow is still due.
+            assert!(matches!(
+                session.try_next_chain_event(),
+                Some(ChainEvent::BestBlock { hash: [0xcc, ..] })
+            ));
+            assert!(session.try_next_chain_event().is_none());
+
+            // Waiting for chain events reports an unreadable block event as
+            // an error; reading a header doesn't follow again, an operation
+            // does.
+            session.rpc.follow_event(new_block("0x12", &hash(0xdd)));
             let event = session.next_chain_event().await;
             assert!(matches!(event, Err(crate::Error::Decode(_))), "{event:?}");
-            // And the next operation follows the chain again.
             assert!(session.needs_refollow);
-            session.rpc.initialized = Some(initialized(&[&a]));
-            assert_eq!(session.prepare_operation().await.unwrap(), [0xaa; 32]);
+            session.header(&[0xdd; 32]).await.unwrap();
+            assert_eq!(session.rpc.follows, 2);
+            session
+                .rpc
+                .on_follow
+                .push_back(vec![initialized(&[hash(0xff)])]);
+            session.storage(&[]).await.unwrap();
             assert_eq!(session.rpc.follows, 3);
+            let f = hash(0xff);
+            assert_eq!(
+                session.rpc.requests.last().unwrap(),
+                &format!(r#"chainHead_v1_storage ["f3","{f}",[],null]"#)
+            );
         });
+    }
+
+    #[test]
+    fn operations_at_an_explicit_block_need_no_finalized_block() {
+        smol::block_on(async {
+            // The node stops following and the new subscription ends before
+            // it names a finalized block.
+            let mut session = session(vec![vec![initialized(&[hash(0xa1)])], vec![]]);
+            session.rpc.follow_event(r#"{"event":"stop"}"#.into());
+            assert!(session.storage(&[]).await.is_err());
+            assert_eq!(session.finalized_hash, None);
+
+            let b = [0xb1; 32];
+            assert!(session.get_storage_at_hash(&b, vec![]).await.is_ok());
+            assert!(session.runtime_call_at(&b, "X", "0x").await.is_ok());
+            assert!(session.storage_at_reported_block(&b, &[]).await.is_ok());
+            let requests = &session.rpc.requests;
+            assert!(!requests.iter().any(|r| r.starts_with("archive")));
+            let storage = session.storage(&[]).await;
+            assert!(
+                matches!(&storage, Err(crate::Error::Node(e)) if e == "no finalized block is pinned"),
+                "{storage:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn requests_name_blocks_in_lower_case_hex() {
+        use crate::Backend;
+        smol::block_on(async {
+            let mut session = session(vec![vec![initialized(&[upper(0xab)])]]);
+            let (a, c) = (hash(0xab), hash(0xcd));
+            let header = session.header(&[0xcd; 32]).await.unwrap();
+            assert_eq!((header.parent_hash, header.number), ([0x11; 32], 1));
+            assert_eq!(
+                (header.state_root, header.extrinsics_root),
+                ([0x22; 32], [0x33; 32])
+            );
+            session.storage_with_hash(&[0xcd; 32], &[]).await.unwrap();
+            session.storage_descendants("0x26").await.unwrap();
+            session
+                .runtime_call_with_hash(&[0xcd; 32], "X", "0x")
+                .await
+                .unwrap();
+            session.archive_storage(&[0xcd; 32], &[]).await.unwrap();
+            let info = session.block_info(None).await.unwrap();
+            assert_eq!(
+                (info.number, info.hash, info.parent),
+                (1, [0xab; 32], [0x11; 32])
+            );
+            assert_eq!(
+                session.rpc.requests[1..],
+                [
+                    format!(r#"chainHead_v1_header ["f1","{c}"]"#),
+                    format!(r#"chainHead_v1_storage ["f1","{c}",[],null]"#),
+                    format!(
+                        r#"chainHead_v1_storage ["f1","{a}",[{{"key":"0x26","type":"descendantsValues"}}],null]"#
+                    ),
+                    format!(r#"chainHead_v1_call ["f1","{c}","X","0x"]"#),
+                    format!(r#"archive_v1_storage ["{c}",[]]"#),
+                    format!(r#"chainHead_v1_header ["f1","{a}"]"#),
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn unreadable_block_events_during_a_watch_or_an_archive_read_are_noted() {
+        smol::block_on(async {
+            let mut session = session(vec![vec![initialized(&[hash(0xa1)])]]);
+            session.rpc.follow_event(new_block("0x12", &hash(0xa1)));
+            let tx = |event: &str, block: &str| {
+                let event = format!(r#"{{"event":"{event}","block":{block}}}"#);
+                ("tx".to_string(), event)
+            };
+            let b1 = format!(r#"{{"hash":"{}","index":1}}"#, upper(0xb1));
+            let b2 = format!(r#"{{"hash":"{}","index":2}}"#, hash(0xb2));
+            session.rpc.events.extend([
+                tx("bestChainBlockIncluded", &b1),
+                tx("bestChainBlockIncluded", "null"),
+                tx("finalized", &b2),
+            ]);
+            let receipt = session
+                .watch_transaction(&[1], crate::WaitFor::Finalized)
+                .await
+                .unwrap();
+            assert_eq!(receipt.best_block_hash, None);
+            assert_eq!(receipt.finalized_block_hash, Some([0xb2; 32]));
+            assert_eq!(receipt.extrinsic_index, Some(2));
+            assert!(session.needs_refollow);
+
+            session.needs_refollow = false;
+            session
+                .rpc
+                .events
+                .push_back(tx("bestChainBlockIncluded", &b1));
+            let receipt = session
+                .watch_transaction(&[1], crate::WaitFor::BestBlock)
+                .await
+                .unwrap();
+            assert_eq!(receipt.best_block_hash, Some([0xb1; 32]));
+            assert_eq!(receipt.extrinsic_index, Some(1));
+
+            // A malformed hash in a transaction event fails the watch.
+            let bad = r#"{"hash":"0x12","index":1}"#;
+            session
+                .rpc
+                .events
+                .push_back(tx("bestChainBlockIncluded", bad));
+            let watched = session
+                .watch_transaction(&[1], crate::WaitFor::Finalized)
+                .await;
+            assert!(
+                matches!(watched, Err(crate::Error::Decode(_))),
+                "{watched:?}"
+            );
+
+            session.rpc.follow_event(finalized(&["0x12".into()], &[]));
+            let items = session.archive_storage(&[0xb1; 32], &[]).await.unwrap();
+            assert!(items.is_empty());
+            assert!(session.needs_refollow);
+        });
+    }
+
+    #[test]
+    fn hash_by_height_answers_are_block_hashes() {
+        smol::block_on(async {
+            let mut session = session(vec![vec![initialized(&[hash(0xa1)])]]);
+            let mut answer = |text: &str| {
+                session.rpc.hash_by_height = Some(text.into());
+                smol::block_on(session.archive_hash_by_height(7))
+            };
+            assert_eq!(answer(&list(&[upper(0xab)])).unwrap(), [0xab; 32]);
+            assert!(matches!(answer("[]"), Err(crate::Error::BadBlockNumber)));
+            assert!(matches!(answer("null"), Err(crate::Error::BadBlockNumber)));
+            for bad in [r#"["0x12"]"#, "[5]", r#""0x12""#] {
+                assert!(matches!(answer(bad), Err(crate::Error::Decode(_))), "{bad}");
+            }
+        });
+    }
+
+    #[test]
+    fn the_genesis_hash_is_a_block_hash() {
+        let genesis = |text: String| {
+            let node = Wire {
+                genesis: Some(format!("\"{text}\"")),
+                on_follow: vec![vec![initialized(&[hash(0xa1)])]].into(),
+                ..Wire::default()
+            };
+            smol::block_on(ChainHead::new(node)).map(|session| session.genesis_hash)
+        };
+        assert_eq!(genesis(upper(0xab)).unwrap(), [0xab; 32]);
+        for bad in [
+            "ab".repeat(32),
+            format!("0x0x{}", "ab".repeat(31)),
+            format!("0x0x{}", "ab".repeat(32)),
+            "0x12".into(),
+        ] {
+            assert!(
+                matches!(genesis(bad.clone()), Err(crate::Error::Decode(_))),
+                "{bad}"
+            );
+        }
     }
 }
