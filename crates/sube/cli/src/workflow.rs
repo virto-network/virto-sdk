@@ -6,7 +6,7 @@ use crate::profiles;
 #[cfg(feature = "wallet")]
 pub fn import_wallet_profile(
     profile_path: &std::path::Path,
-    genesis_hash: [u8; 32],
+    genesis_hash: sube::BlockHash,
     name: String,
     mnemonic: &str,
 ) -> Result<crate::profiles::Profiles> {
@@ -39,7 +39,7 @@ pub fn import_wallet_profile(
 pub async fn activate_existing_profile(
     chain: &mut sube::Sube,
     profile_path: &std::path::Path,
-    genesis_hash: [u8; 32],
+    genesis_hash: sube::BlockHash,
     name: &str,
 ) -> Result<crate::profiles::Profiles> {
     let mut profiles = crate::profiles::Profiles::load(profile_path)?;
@@ -173,7 +173,7 @@ pub async fn prepare_enrollment(
     chain: &mut sube::Sube,
     chain_url: &str,
     profile_path: &std::path::Path,
-    genesis_hash: [u8; 32],
+    genesis_hash: sube::BlockHash,
     request: EnrollmentRequest,
 ) -> Result<Staged> {
     use sube::Backend;
@@ -259,7 +259,7 @@ pub async fn prepare_device_addition(
     chain: &mut sube::Sube,
     chain_url: &str,
     profile_path: &std::path::Path,
-    genesis_hash: [u8; 32],
+    genesis_hash: sube::BlockHash,
     request: DeviceAdditionRequest,
 ) -> Result<Staged> {
     use pass::DeviceAuthenticator;
@@ -324,7 +324,7 @@ pub async fn prepare_device_removal(
     chain: &mut sube::Sube,
     chain_url: &str,
     profile_path: &std::path::Path,
-    genesis_hash: [u8; 32],
+    genesis_hash: sube::BlockHash,
     request: DeviceRemovalRequest,
 ) -> Result<Staged> {
     use sube::Backend;
@@ -381,7 +381,7 @@ pub async fn prepare_pass_session(
     chain: &mut sube::Sube,
     chain_url: &str,
     profile_path: &std::path::Path,
-    genesis_hash: [u8; 32],
+    genesis_hash: sube::BlockHash,
     name: &str,
     policy_text: &str,
     requested_duration: Option<u32>,
@@ -543,7 +543,10 @@ async fn effect_on_chain(
 /// Wallet profiles on this chain that can pay for enrollment, the active
 /// profile first.
 #[cfg(feature = "pass")]
-pub fn registrar_candidates(store: &profiles::Profiles, genesis_hash: [u8; 32]) -> Vec<String> {
+pub fn registrar_candidates(
+    store: &profiles::Profiles,
+    genesis_hash: sube::BlockHash,
+) -> Vec<String> {
     let mut names: Vec<String> = store
         .profiles
         .iter()
@@ -565,7 +568,7 @@ pub fn registrar_candidates(store: &profiles::Profiles, genesis_hash: [u8; 32]) 
 
 /// The active wallet profile if it is on this chain, else the only one.
 #[cfg(feature = "pass")]
-fn default_registrar(store: &profiles::Profiles, genesis_hash: [u8; 32]) -> Result<String> {
+fn default_registrar(store: &profiles::Profiles, genesis_hash: sube::BlockHash) -> Result<String> {
     let candidates = registrar_candidates(store, genesis_hash);
     match candidates.first() {
         Some(first) if candidates.len() == 1 || store.active.as_ref() == Some(first) => {
@@ -721,7 +724,7 @@ fn reusable_session(
 /// must match the profile's chain; forgetting needs no connection.
 pub fn forget_pass_session(
     profile_path: &std::path::Path,
-    genesis_hash: Option<[u8; 32]>,
+    genesis_hash: Option<sube::BlockHash>,
     name: &str,
 ) -> Result<crate::profiles::Profiles> {
     use libwallet::MutableKeyStore;
@@ -748,7 +751,7 @@ pub async fn prepare_profile_device_transaction(
     profile: &crate::profiles::PassProfile,
     config: &pass::PassRuntimeConfig,
     context: u32,
-    block_hash: [u8; 32],
+    block_hash: sube::BlockHash,
     call: &sube::PreparedCall,
 ) -> Result<PreparedTransaction> {
     use pass::DeviceAuthenticator;
@@ -1039,7 +1042,8 @@ pub fn review_text(
 }
 
 pub fn receipt_json(receipt: &sube::TransactionReceipt) -> serde_json::Value {
-    let hex_hash = |hash: &Option<[u8; 32]>| hash.map(|hash| format!("0x{}", hex::encode(hash)));
+    let hex_hash =
+        |hash: &Option<sube::BlockHash>| hash.map(|hash| format!("0x{}", hex::encode(hash)));
     serde_json::json!({
         "bestBlockHash": hex_hash(&receipt.best_block_hash),
         "finalizedBlockHash": hex_hash(&receipt.finalized_block_hash),
@@ -1054,7 +1058,7 @@ pub fn receipt_json(receipt: &sube::TransactionReceipt) -> serde_json::Value {
     })
 }
 
-pub async fn chain_genesis(chain: &mut sube::Sube) -> Result<[u8; 32]> {
+pub async fn chain_genesis(chain: &mut sube::Sube) -> Result<sube::BlockHash> {
     use sube::Backend;
     Ok(chain.backend().block_info(Some(0)).await?.hash)
 }
@@ -1134,7 +1138,7 @@ pub fn expected_session_value(
 pub fn wallet_profile<'a>(
     store: &'a profiles::Profiles,
     name: &str,
-    genesis_hash: [u8; 32],
+    genesis_hash: sube::BlockHash,
 ) -> Result<&'a profiles::WalletProfile> {
     match store.find(name) {
         Some(profiles::Profile::Wallet(profile)) if profile.genesis_hash == genesis_hash => {
@@ -1151,7 +1155,7 @@ pub fn wallet_profile<'a>(
 pub fn pass_profile<'a>(
     store: &'a profiles::Profiles,
     name: &str,
-    genesis_hash: [u8; 32],
+    genesis_hash: sube::BlockHash,
 ) -> Result<&'a profiles::PassProfile> {
     match store.find(name) {
         Some(profiles::Profile::Pass(profile)) if profile.genesis_hash == genesis_hash => {

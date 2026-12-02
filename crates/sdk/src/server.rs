@@ -27,7 +27,7 @@ enum Cmd {
     },
     QueryAt {
         path: String,
-        hash: [u8; 32],
+        hash: sube::BlockHash,
         reply: Sender<sube::Result<sube::Response>>,
     },
     Subscribe {

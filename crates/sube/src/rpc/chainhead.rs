@@ -15,6 +15,7 @@ use super::{
     Rpc, RpcSubscription, extract_json_object, extract_json_str, extract_json_string,
     result_as_str, to_hex,
 };
+use crate::BlockHash;
 use crate::meta::{self, Metadata};
 use crate::prelude::*;
 
@@ -23,27 +24,27 @@ use crate::prelude::*;
 pub enum ChainEvent {
     /// A new block was imported.
     NewBlock {
-        hash: [u8; 32],
-        parent: [u8; 32],
+        hash: BlockHash,
+        parent: BlockHash,
         number: u64,
         /// True if the runtime was upgraded in this block.
         is_new_runtime: bool,
     },
     /// The best (head) block changed.
-    BestBlock { hash: [u8; 32] },
+    BestBlock { hash: BlockHash },
     /// One or more blocks were finalized.
     Finalized {
         /// Block hashes that were finalized (in order).
-        hashes: Vec<[u8; 32]>,
+        hashes: Vec<BlockHash>,
         /// Block hashes that were pruned (fork branches).
-        pruned: Vec<[u8; 32]>,
+        pruned: Vec<BlockHash>,
     },
 }
 
 /// Decoded block header fields.
 #[derive(Debug, Clone)]
 pub struct BlockHeader {
-    pub parent_hash: [u8; 32],
+    pub parent_hash: BlockHash,
     pub number: u64,
     pub state_root: [u8; 32],
     pub extrinsics_root: [u8; 32],
@@ -55,16 +56,16 @@ pub struct ChainHead<R> {
     follow_sub_id: String,
     /// The latest finalized block, kept pinned. `None` until the node
     /// reports one.
-    finalized_hash: Option<[u8; 32]>,
+    finalized_hash: Option<BlockHash>,
     /// The best block the node reported last, `None` until it reports one.
     /// It stays pinned: a block is unpinned once pruned or finalized past.
-    best_hash: Option<[u8; 32]>,
-    genesis_hash: [u8; 32],
+    best_hash: Option<BlockHash>,
+    genesis_hash: BlockHash,
     /// Accumulates storage items for in-progress operations.
     storage_accum: BTreeMap<String, Vec<StorageItem>>,
     /// Block hashes that are pinned on the server but we don't need.
     /// Unpinned lazily in bulk before each operation.
-    pending_unpin: Vec<[u8; 32]>,
+    pending_unpin: Vec<BlockHash>,
     /// Set when the follow subscription stopped, or when a follow event
     /// that pins or unpins blocks could not be read. Only
     /// `prepare_operation` acts on it: it follows the chain again before
@@ -74,7 +75,7 @@ pub struct ChainHead<R> {
     needs_refollow: bool,
     /// A block kept pinned even when it is queued for unpinning, e.g. a
     /// transaction's block while its events are read.
-    held: Option<[u8; 32]>,
+    held: Option<BlockHash>,
     /// User-visible events buffered during internal operations.
     event_queue: VecDeque<ChainEvent>,
 }
@@ -100,19 +101,19 @@ pub struct StorageItem {
 #[derive(Debug)]
 enum FollowEvent<'a> {
     Initialized {
-        finalized_block_hashes: Vec<[u8; 32]>,
+        finalized_block_hashes: Vec<BlockHash>,
     },
     NewBlock {
-        block_hash: [u8; 32],
-        parent_block_hash: [u8; 32],
+        block_hash: BlockHash,
+        parent_block_hash: BlockHash,
         has_new_runtime: bool,
     },
     BestBlockChanged {
-        best_block_hash: [u8; 32],
+        best_block_hash: BlockHash,
     },
     Finalized {
-        finalized_block_hashes: Vec<[u8; 32]>,
-        pruned_block_hashes: Vec<[u8; 32]>,
+        finalized_block_hashes: Vec<BlockHash>,
+        pruned_block_hashes: Vec<BlockHash>,
     },
     Stop,
     OperationCallDone {
@@ -179,7 +180,7 @@ fn parse_storage_items(json: &str) -> Vec<StorageItem> {
 }
 
 /// A block hash as a node sends it: `0x` and 64 hex digits, in either case.
-fn parse_block_hash(field: &str, text: &str) -> crate::Result<[u8; 32]> {
+fn parse_block_hash(field: &str, text: &str) -> crate::Result<BlockHash> {
     let mut hash = [0u8; 32];
     text.strip_prefix("0x")
         .and_then(|digits| hex::decode_to_slice(digits, &mut hash).ok())
@@ -189,7 +190,7 @@ fn parse_block_hash(field: &str, text: &str) -> crate::Result<[u8; 32]> {
 
 /// The block hashes in `array`, a raw JSON array whose every element must
 /// be a block hash string.
-fn parse_hash_array(array: &str, field: &str) -> crate::Result<Vec<[u8; 32]>> {
+fn parse_hash_array(array: &str, field: &str) -> crate::Result<Vec<BlockHash>> {
     let not_hashes = || crate::Error::Decode(format!("{field} is not an array of block hashes"));
     let inner = array
         .trim()
@@ -215,14 +216,14 @@ fn parse_hash_array(array: &str, field: &str) -> crate::Result<Vec<[u8; 32]>> {
 }
 
 /// The block hashes in the required array field `field` of `json`.
-fn parse_block_hashes(json: &str, field: &str) -> crate::Result<Vec<[u8; 32]>> {
+fn parse_block_hashes(json: &str, field: &str) -> crate::Result<Vec<BlockHash>> {
     let array = extract_json_object(json, &format!("\"{field}\":"))
         .ok_or_else(|| crate::Error::Decode(format!("missing {field}")))?;
     parse_hash_array(&array, field)
 }
 
 /// The block hash in the JSON string field after `marker`.
-fn json_block_hash(json: &str, marker: &str, field: &str) -> crate::Result<[u8; 32]> {
+fn json_block_hash(json: &str, marker: &str, field: &str) -> crate::Result<BlockHash> {
     let hash = extract_json_str(json, marker)
         .ok_or_else(|| crate::Error::Decode(format!("missing {field}")))?;
     parse_block_hash(field, hash)
@@ -352,7 +353,7 @@ fn parse_archive_storage_event(json: &str) -> Result<ArchiveStorageEvent<'_>, cr
 }
 
 /// Take the queued unpins, except `held`, which stays queued.
-fn take_unpins(pending: &mut Vec<[u8; 32]>, held: Option<&[u8; 32]>) -> Vec<[u8; 32]> {
+fn take_unpins(pending: &mut Vec<BlockHash>, held: Option<&BlockHash>) -> Vec<BlockHash> {
     let hashes = core::mem::take(pending);
     let Some(held) = held else {
         return hashes;
@@ -367,7 +368,7 @@ fn take_unpins(pending: &mut Vec<[u8; 32]>, held: Option<&[u8; 32]>) -> Vec<[u8;
 
 #[derive(Debug, Clone)]
 struct TxBlock {
-    hash: [u8; 32],
+    hash: BlockHash,
     index: u32,
 }
 
@@ -437,7 +438,7 @@ impl<R> ChainHead<R> {
     }
 
     /// The pinned finalized block operations run at.
-    fn finalized(&self) -> crate::Result<[u8; 32]> {
+    fn finalized(&self) -> crate::Result<BlockHash> {
         self.finalized_hash
             .ok_or_else(|| crate::Error::Node("no finalized block is pinned".into()))
     }
@@ -541,7 +542,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
     }
 
     /// Fetch and decode the block header at a pinned block hash.
-    pub async fn header(&mut self, block_hash: &[u8; 32]) -> crate::Result<BlockHeader> {
+    pub async fn header(&mut self, block_hash: &BlockHash) -> crate::Result<BlockHeader> {
         let result = self
             .rpc
             .rpc(
@@ -749,7 +750,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
 
     /// [`prepare_operation`](Self::prepare_operation), then the pinned
     /// finalized block to operate at.
-    async fn prepare_at_finalized(&mut self) -> crate::Result<[u8; 32]> {
+    async fn prepare_at_finalized(&mut self) -> crate::Result<BlockHash> {
         self.prepare_operation().await?;
         self.finalized()
     }
@@ -835,7 +836,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
     /// Send a storage query at a specific pinned block hash and wait for results.
     async fn storage_at_hash(
         &mut self,
-        hash: &[u8; 32],
+        hash: &BlockHash,
         keys: &[String],
     ) -> crate::Result<Vec<StorageItem>> {
         // Drain buffered events and flush unpins before querying, except
@@ -854,7 +855,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
     /// back to the archive API, which not every node offers.
     async fn storage_at_reported_block(
         &mut self,
-        hash: &[u8; 32],
+        hash: &BlockHash,
         keys: &[String],
     ) -> crate::Result<Vec<StorageItem>> {
         self.held = Some(*hash);
@@ -870,7 +871,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
 
     async fn storage_at_held_block(
         &mut self,
-        hash: &[u8; 32],
+        hash: &BlockHash,
         keys: &[String],
     ) -> crate::Result<Vec<StorageItem>> {
         // Transaction and follow events come on separate subscriptions, so
@@ -910,7 +911,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
     /// Query storage at a given block hash (must be pinned).
     async fn storage_with_hash(
         &mut self,
-        hash: &[u8; 32],
+        hash: &BlockHash,
         keys: &[String],
     ) -> crate::Result<Vec<StorageItem>> {
         let mut items_json = String::from("[");
@@ -992,7 +993,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
     /// Execute a runtime call at a specific pinned block hash.
     pub async fn runtime_call_at(
         &mut self,
-        block_hash: &[u8; 32],
+        block_hash: &BlockHash,
         function: &str,
         call_data: &str,
     ) -> crate::Result<Vec<u8>> {
@@ -1010,7 +1011,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
 
     async fn runtime_call_with_hash(
         &mut self,
-        hash: &[u8; 32],
+        hash: &BlockHash,
         function: &str,
         call_data: &str,
     ) -> crate::Result<Vec<u8>> {
@@ -1052,7 +1053,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
     // --- Archive API methods ---
 
     /// Resolve a block number to a block hash via `archive_v1_hashByHeight`.
-    async fn archive_hash_by_height(&mut self, height: u64) -> crate::Result<[u8; 32]> {
+    async fn archive_hash_by_height(&mut self, height: u64) -> crate::Result<BlockHash> {
         let result = self
             .rpc
             .rpc("archive_v1_hashByHeight", &format!("[{}]", height))
@@ -1073,7 +1074,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
     /// Query storage at a historical block via `archive_v1_storage` (subscription-based).
     async fn archive_storage(
         &mut self,
-        block_hash: &[u8; 32],
+        block_hash: &BlockHash,
         keys: &[String],
     ) -> crate::Result<Vec<StorageItem>> {
         let mut items_json = String::from("[");
@@ -1190,7 +1191,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
     /// from a recent `NewBlock` event that hasn't been finalized/pruned yet).
     pub async fn get_storage_at_hash(
         &mut self,
-        block_hash: &[u8; 32],
+        block_hash: &BlockHash,
         keys: Vec<crate::RawKey>,
     ) -> crate::Result<Vec<(crate::RawKey, Option<crate::RawValue>)>> {
         let hex_keys: Vec<String> = keys.iter().map(|k| to_hex(k)).collect();
@@ -1223,7 +1224,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
 
     /// What `TaggedTransactionQueue_validate_transaction` answers for `ext`
     /// at the block `at`, if it can be asked there.
-    async fn validate_at(&mut self, at: &[u8; 32], ext: &[u8]) -> Option<Vec<u8>> {
+    async fn validate_at(&mut self, at: &BlockHash, ext: &[u8]) -> Option<Vec<u8>> {
         // validate_transaction(TransactionSource::External, extrinsic, at)
         let mut input = vec![2u8];
         input.extend_from_slice(ext);
@@ -1859,10 +1860,10 @@ async fn skip_opaque_prefix<R: embedded_io_async::Read>(reader: &mut R) -> crate
 pub trait ChainSession: crate::Backend {
     async fn next_chain_event(&mut self) -> crate::Result<ChainEvent>;
     fn try_next_chain_event(&mut self) -> Option<ChainEvent>;
-    async fn header(&mut self, block_hash: &[u8; 32]) -> crate::Result<BlockHeader>;
+    async fn header(&mut self, block_hash: &BlockHash) -> crate::Result<BlockHeader>;
     async fn runtime_call_at(
         &mut self,
-        block_hash: &[u8; 32],
+        block_hash: &BlockHash,
         function: &str,
         call_data: &str,
     ) -> crate::Result<Vec<u8>>;
@@ -1870,7 +1871,7 @@ pub trait ChainSession: crate::Backend {
     async fn metadata_filtered(&mut self, pallets: &[&str]) -> crate::Result<Metadata>;
     async fn get_storage_at_hash(
         &mut self,
-        block_hash: &[u8; 32],
+        block_hash: &BlockHash,
         keys: Vec<crate::RawKey>,
     ) -> crate::Result<Vec<(crate::RawKey, Option<crate::RawValue>)>>;
 }
@@ -1882,12 +1883,12 @@ impl<R: Rpc + RpcSubscription> ChainSession for ChainHead<R> {
     fn try_next_chain_event(&mut self) -> Option<ChainEvent> {
         self.try_next_chain_event()
     }
-    async fn header(&mut self, block_hash: &[u8; 32]) -> crate::Result<BlockHeader> {
+    async fn header(&mut self, block_hash: &BlockHash) -> crate::Result<BlockHeader> {
         self.header(block_hash).await
     }
     async fn runtime_call_at(
         &mut self,
-        block_hash: &[u8; 32],
+        block_hash: &BlockHash,
         function: &str,
         call_data: &str,
     ) -> crate::Result<Vec<u8>> {
@@ -1901,7 +1902,7 @@ impl<R: Rpc + RpcSubscription> ChainSession for ChainHead<R> {
     }
     async fn get_storage_at_hash(
         &mut self,
-        block_hash: &[u8; 32],
+        block_hash: &BlockHash,
         keys: Vec<crate::RawKey>,
     ) -> crate::Result<Vec<(crate::RawKey, Option<crate::RawValue>)>> {
         self.get_storage_at_hash(block_hash, keys).await

@@ -25,7 +25,7 @@ impl Profile {
         }
     }
 
-    pub fn genesis_hash(&self) -> [u8; 32] {
+    pub fn genesis_hash(&self) -> sube::BlockHash {
         match self {
             Self::Wallet(profile) => profile.genesis_hash,
             #[cfg(feature = "pass")]
@@ -60,7 +60,7 @@ pub enum WalletKey {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WalletProfile {
     pub name: String,
-    pub genesis_hash: [u8; 32],
+    pub genesis_hash: sube::BlockHash,
     /// The sr25519 account of `key`.
     pub account: [u8; 32],
     #[serde(default)]
@@ -76,7 +76,12 @@ pub struct WalletProfile {
 impl WalletProfile {
     /// A new wallet profile signing with `key` and with its own keyring
     /// entry.
-    pub fn new(name: String, genesis_hash: [u8; 32], key: WalletKey, account: [u8; 32]) -> Self {
+    pub fn new(
+        name: String,
+        genesis_hash: sube::BlockHash,
+        key: WalletKey,
+        account: [u8; 32],
+    ) -> Self {
         use rand_core::RngCore;
         let mut id = [0u8; 16];
         rand_core::OsRng.fill_bytes(&mut id);
@@ -102,7 +107,7 @@ impl WalletProfile {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PassProfile {
     pub name: String,
-    pub genesis_hash: [u8; 32],
+    pub genesis_hash: sube::BlockHash,
     pub pass_account: [u8; 32],
     pub user_id: [u8; 32],
     pub device_id: [u8; 32],
@@ -249,7 +254,7 @@ impl Profiles {
     }
 
     /// Each profile on the chain `genesis_hash` with its account.
-    pub fn accounts(&self, genesis_hash: [u8; 32]) -> Vec<(String, [u8; 32])> {
+    pub fn accounts(&self, genesis_hash: sube::BlockHash) -> Vec<(String, [u8; 32])> {
         self.profiles
             .iter()
             .filter(|profile| profile.genesis_hash() == genesis_hash)
@@ -286,7 +291,7 @@ impl Profiles {
         }
     }
 
-    pub fn activate(&mut self, name: &str, genesis_hash: [u8; 32]) -> Result<()> {
+    pub fn activate(&mut self, name: &str, genesis_hash: sube::BlockHash) -> Result<()> {
         let profile = self
             .find(name)
             .with_context(|| format!("profile {name:?} not found"))?;

@@ -73,15 +73,17 @@
   pallet error types so dispatch errors can be decoded.
 - The minimum supported Rust version is now 1.91, because `smoldot-light` 4.0
   does not build on older compilers.
-- Block hashes are `[u8; 32]`, like `BlockInfo::hash`, instead of hex
-  strings: `hash` and `parent` of `ChainEvent::NewBlock`, `hash` of
+- Block hashes are `sube::BlockHash`, an alias of `[u8; 32]`, instead of
+  hex strings: `hash` and `parent` of `ChainEvent::NewBlock`, `hash` of
   `ChainEvent::BestBlock`, `hashes` and `pruned` of `ChainEvent::Finalized`,
   `parent_hash` of `BlockHeader`, and `best_block_hash` and
-  `finalized_block_hash` of `TransactionReceipt`. So are the `state_root`
-  and `extrinsics_root` hashes of `BlockHeader`.
+  `finalized_block_hash` of `TransactionReceipt`. `BlockInfo`,
+  `ChainContext` and `EncodedExtrinsic` use the alias too. The `state_root`
+  and `extrinsics_root` hashes of `BlockHeader` are plain `[u8; 32]`, also
+  instead of hex strings.
 - `header`, `runtime_call_at` and `query_at_hash` of `Sube`, and `header`,
   `runtime_call_at` and `get_storage_at_hash` of `ChainHead` and the
-  `ChainSession` trait, take the block hash as `&[u8; 32]`. Callers pass
+  `ChainSession` trait, take the block hash as `&BlockHash`. Callers pass
   `&hash` from an event; `ChainSession` implementors change their
   signatures. To print a hash, format it, e.g.
   `format!("0x{}", hex::encode(hash))`.

@@ -133,7 +133,7 @@ async fn watch_chain(
 }
 
 /// Query each collator's last-authored-block via human-readable storage path.
-async fn query_collators(chain: &mut sube::EdgeSube, hash: &[u8; 32]) -> [u32; 6] {
+async fn query_collators(chain: &mut sube::EdgeSube, hash: &sube::BlockHash) -> [u32; 6] {
     let mut blocks = [0u32; 6];
     for (i, addr) in COLLATORS.iter().enumerate() {
         let path = alloc::format!("collator-selection/last-authored-block/{addr}");

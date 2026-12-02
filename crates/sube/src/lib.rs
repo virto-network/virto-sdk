@@ -328,6 +328,9 @@ impl Response {
     }
 }
 
+/// The hash of a block, the genesis block included.
+pub type BlockHash = [u8; 32];
+
 pub type RawKey = Vec<u8>;
 pub type RawValue = Vec<u8>;
 

@@ -2,6 +2,7 @@ use core::time::Duration;
 
 use alloc::rc::Rc;
 
+use crate::BlockHash;
 use crate::prelude::*;
 use crate::rpc::chainhead::ChainHead;
 use crate::{Backend, Error, Metadata, Result as SubeResult};
@@ -118,14 +119,14 @@ impl crate::rpc::chainhead::ChainSession for AnyBackend {
 
     async fn header(
         &mut self,
-        block_hash: &[u8; 32],
+        block_hash: &BlockHash,
     ) -> SubeResult<crate::rpc::chainhead::BlockHeader> {
         dispatch!(self, header(block_hash))
     }
 
     async fn runtime_call_at(
         &mut self,
-        block_hash: &[u8; 32],
+        block_hash: &BlockHash,
         function: &str,
         call_data: &str,
     ) -> SubeResult<Vec<u8>> {
@@ -142,7 +143,7 @@ impl crate::rpc::chainhead::ChainSession for AnyBackend {
 
     async fn get_storage_at_hash(
         &mut self,
-        block_hash: &[u8; 32],
+        block_hash: &BlockHash,
         keys: Vec<crate::RawKey>,
     ) -> SubeResult<Vec<(crate::RawKey, Option<crate::RawValue>)>> {
         dispatch!(self, get_storage_at_hash(block_hash, keys))

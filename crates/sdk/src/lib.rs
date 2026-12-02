@@ -144,7 +144,7 @@ pub fn format_chain_event(event: &sube::ChainEvent) -> String {
 }
 
 /// A block hash as `0x` and lower-case hex.
-fn hex_hash(hash: &[u8; 32]) -> String {
+fn hex_hash(hash: &sube::BlockHash) -> String {
     use std::fmt::Write;
     let mut text = String::with_capacity(66);
     text.push_str("0x");

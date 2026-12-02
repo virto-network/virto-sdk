@@ -53,7 +53,7 @@ impl Panel {
 
 struct BlockInfo {
     number: u64,
-    hash: [u8; 32],
+    hash: sube::BlockHash,
     finalized: bool,
     has_extrinsics: bool,
     event_count: usize,
@@ -62,7 +62,7 @@ struct BlockInfo {
 struct BlockDetail {
     block_idx: usize,
     events: Option<String>,
-    pending_hash: Option<([u8; 32], std::time::Instant)>,
+    pending_hash: Option<(sube::BlockHash, std::time::Instant)>,
 }
 
 enum Focus {
@@ -83,7 +83,7 @@ struct App {
     chain_url: String,
     meta: sube::Rc<Metadata>,
     form_context: FormContext,
-    genesis_hash: [u8; 32],
+    genesis_hash: sube::BlockHash,
     profiles: crate::profiles::Profiles,
     profile_idx: usize,
     #[cfg(feature = "wallet")]
