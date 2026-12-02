@@ -569,6 +569,37 @@ mod key_tests {
         refusal(&meta, "Session", "KeyOwner", &["0x61757261", "hello"]);
     }
 
+    /// Keys whose encoding starts with the bytes `0x`, as sp-core 38.1.0
+    /// builds them: two block numbers, two keys, and an account.
+    #[test]
+    fn a_key_that_starts_with_0x_is_hashed_as_it_is() {
+        let meta = kreivo();
+        let key = |number: &str| {
+            hex::encode(
+                build(&meta, "System", "BlockHash", &[number])
+                    .unwrap()
+                    .key(),
+            )
+        };
+        let prefix = "26aa394eea5630e07c48ae0c9558cef7a44704b568d21667356a5a050c118746";
+        assert_eq!(key("30768"), format!("{prefix}9ab4e7b4f2adcb5530780000"));
+        assert_eq!(key("96304"), format!("{prefix}cbe33591c7630ec130780100"));
+        // An account whose bytes start with them, under Blake2_128Concat.
+        let account = format!("0x3078{}", "07".repeat(30));
+        assert_eq!(
+            hex::encode(
+                build(&meta, "System", "Account", &[&account])
+                    .unwrap()
+                    .key()
+            ),
+            format!(
+                "26aa394eea5630e07c48ae0c9558cef7b99d880ec681799c0cf30e8886371da9\
+                 316e9ab1ab7d5745cfbb430a240cc446{}",
+                &account[2..]
+            )
+        );
+    }
+
     #[test]
     fn keys_that_are_missing_leave_the_key_partial() {
         let meta = kreivo();

@@ -866,6 +866,53 @@ mod tests {
         }
     }
 
+    /// A signer that keeps what it was asked to sign.
+    #[derive(Default)]
+    struct Recorder(core::cell::RefCell<Vec<u8>>);
+
+    impl crate::Signer for Recorder {
+        type Account = [u8; 32];
+        type Signature = [u8; 64];
+
+        async fn sign(&self, data: impl AsRef<[u8]>) -> Result<Self::Signature> {
+            *self.0.borrow_mut() = data.as_ref().to_vec();
+            Ok([0; 64])
+        }
+
+        fn account(&self) -> Self::Account {
+            [1; 32]
+        }
+    }
+
+    /// A payload over 256 bytes is signed as its blake2-256 hash, also when
+    /// it starts with the bytes `0x`, as one whose call has pallet index 48
+    /// and call index 120 does.
+    #[test]
+    fn a_long_payload_that_starts_with_0x_is_signed_as_its_hash() {
+        use blake2::{Blake2b, Digest, digest::typenum::U32};
+        let meta = Metadata::from_bytes(include_bytes!("../tests/fixtures/kreivo.scale")).unwrap();
+        let ctx = test_ctx();
+        let (extra, additional, _) =
+            encode_extensions(&meta.extrinsic.extensions, &meta.registry, &ctx, &[]).unwrap();
+        let call = [b"0x".as_slice(), &[7; 298]].concat();
+        let payload = [call.as_slice(), &extra, &additional].concat();
+        assert!(payload.len() > 256);
+        let signer = Recorder::default();
+        smol::block_on(assemble_signed_v4(
+            &signer,
+            &call,
+            &meta.extrinsic,
+            &meta.registry,
+            &ctx,
+            &[],
+        ))
+        .unwrap();
+        assert_eq!(
+            signer.0.into_inner(),
+            Blake2b::<U32>::digest(&payload).as_slice()
+        );
+    }
+
     #[test]
     fn a_batch_is_the_count_of_its_calls_and_then_the_calls() {
         let meta = Metadata::from_bytes(include_bytes!("../tests/fixtures/kreivo.scale")).unwrap();
