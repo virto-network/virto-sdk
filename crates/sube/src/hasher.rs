@@ -9,18 +9,10 @@ use blake2::{
 };
 use core::hash::Hasher as _;
 
-/// hashes and encodes the provided input with the specified hasher
+/// Hashes `input` with `hasher`, as the bytes they are. The concat hashers
+/// append the input to its hash.
 pub fn hash<I: AsRef<[u8]>>(hasher: &Hasher, input: I) -> Vec<u8> {
-    let mut input = input.as_ref();
-    // input might be a hex encoded string
-    let mut data = vec![];
-    if input.starts_with(b"0x") {
-        if let Ok(mut decoded) = hex::decode(&input[2..]) {
-            data.append(&mut decoded);
-        }
-        // if hex decode fails, just use the raw input
-        input = data.as_ref();
-    };
+    let input = input.as_ref();
 
     #[inline]
     fn digest<T: Digest>(input: &[u8]) -> Output<T> {
@@ -81,12 +73,20 @@ mod tests {
     use super::*;
     use hex_literal::hex;
 
+    /// Bytes that start with `0x` are hashed as they are, as Substrate
+    /// does: the encoding of the number 30768 starts with them, and so does
+    /// a call whose pallet index is 48 and call index 120. Values by sp-core
+    /// 38.1.0's `blake2_128` and `twox_64`.
     #[test]
-    fn hash_blake128_hex_vs_raw() {
-        let out1 = hash(&Hasher::Blake2_128, "0x68656c6c6f");
-        let out2 = hash(&Hasher::Blake2_128, hex!("68656c6c6f"));
-        assert_eq!(out1, out2);
-        assert_eq!(out1.len(), 16);
+    fn bytes_that_start_with_0x_are_hashed_as_they_are() {
+        assert_eq!(
+            hash(&Hasher::Blake2_128, b"0x68656c6c6f"),
+            hex!("716c0f60241f8d99086def50fdc58cd2")
+        );
+        assert_eq!(
+            hash(&Hasher::Twox64Concat, 30768u32.to_le_bytes()),
+            hex!("9ab4e7b4f2adcb5530780000")
+        );
     }
 
     #[test]
