@@ -319,7 +319,7 @@ impl<B: crate::rpc::chainhead::ChainSession> Sube<B> {
     /// Fetch the block header at a pinned block hash.
     pub async fn header(
         &mut self,
-        block_hash: &str,
+        block_hash: &crate::BlockHash,
     ) -> SubeResult<crate::rpc::chainhead::BlockHeader> {
         self.backend.header(block_hash).await
     }
@@ -327,7 +327,7 @@ impl<B: crate::rpc::chainhead::ChainSession> Sube<B> {
     /// Execute a runtime API call at a specific pinned block hash.
     pub async fn runtime_call_at(
         &mut self,
-        block_hash: &str,
+        block_hash: &crate::BlockHash,
         function: &str,
         call_data: &str,
     ) -> SubeResult<Vec<u8>> {
@@ -351,7 +351,11 @@ impl<B: crate::rpc::chainhead::ChainSession> Sube<B> {
     ///     }
     /// }
     /// ```
-    pub async fn query_at_hash(&mut self, path: &str, block_hash: &str) -> SubeResult<Response> {
+    pub async fn query_at_hash(
+        &mut self,
+        path: &str,
+        block_hash: &crate::BlockHash,
+    ) -> SubeResult<Response> {
         let path = path.trim_matches('/');
         match path {
             "_meta" | "_meta/registry" => Ok(Response::Meta(Rc::clone(&self.metadata))),

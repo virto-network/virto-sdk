@@ -27,7 +27,7 @@ enum Cmd {
     },
     QueryAt {
         path: String,
-        hash: String,
+        hash: sube::BlockHash,
         reply: Sender<sube::Result<sube::Response>>,
     },
     Subscribe {
@@ -181,7 +181,7 @@ async fn serve_sse(
             if cmd_tx
                 .send(Cmd::QueryAt {
                     path: p.clone(),
-                    hash: hash.clone(),
+                    hash: *hash,
                     reply: tx,
                 })
                 .await

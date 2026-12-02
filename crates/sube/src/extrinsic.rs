@@ -1,5 +1,6 @@
 use alloc::rc::Rc;
 
+use crate::BlockHash;
 use crate::hasher::hash;
 use crate::metadata::{self as meta, Hasher, SignedExtensionMeta, TypeId};
 use crate::prelude::*;
@@ -192,10 +193,10 @@ pub struct ChainProperties {
 pub struct EncodedExtrinsic {
     pub bytes: Vec<u8>,
     pub call: PreparedCall,
-    pub checkpoint_hash: [u8; 32],
+    pub checkpoint_hash: BlockHash,
     pub checkpoint_number: u64,
     pub expires_at: Option<u64>,
-    pub genesis_hash: [u8; 32],
+    pub genesis_hash: BlockHash,
     pub spec_version: u32,
     pub transaction_version: u32,
     pub nonce: u64,
@@ -391,8 +392,8 @@ pub struct TransactionEvent {
 /// Inclusion/finalization information returned by transaction watch.
 #[derive(Clone, Debug, Default)]
 pub struct TransactionReceipt {
-    pub best_block_hash: Option<String>,
-    pub finalized_block_hash: Option<String>,
+    pub best_block_hash: Option<BlockHash>,
+    pub finalized_block_hash: Option<BlockHash>,
     pub extrinsic_index: Option<u32>,
     pub dispatch_outcome: DispatchOutcome,
     pub events: Vec<TransactionEvent>,
@@ -406,10 +407,10 @@ pub struct TransactionReceipt {
 pub struct ChainContext {
     pub spec_version: u32,
     pub tx_version: u32,
-    pub genesis_hash: [u8; 32],
+    pub genesis_hash: BlockHash,
     pub account_nonce: u64,
     pub checkpoint_number: u64,
-    pub checkpoint_hash: [u8; 32],
+    pub checkpoint_hash: BlockHash,
     pub mortality: Mortality,
     pub tip: u64,
 }
@@ -1182,7 +1183,7 @@ pub async fn build_context(
 
     // Genesis hash
     let genesis_block: Vec<u8> = chain.block_info(Some(0u32)).await?.into();
-    let genesis_hash: [u8; 32] = genesis_block
+    let genesis_hash: BlockHash = genesis_block
         .try_into()
         .map_err(|_| Error::Decode("genesis block hash is not 32 bytes".into()))?;
 

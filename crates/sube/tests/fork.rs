@@ -154,7 +154,7 @@ fn connects_by_snapshot_path() {
         let fork = sube.fork().expect("a fork backend").clone();
         let built = fork.borrow_mut().new_block().unwrap();
         match sube.next_finalized().await.expect("an event") {
-            ChainEvent::Finalized { hashes, .. } => assert_eq!(hashes, vec![hex0x(&built.hash)]),
+            ChainEvent::Finalized { hashes, .. } => assert_eq!(hashes, vec![built.hash]),
             other => panic!("unexpected {other:?}"),
         }
 
@@ -181,7 +181,7 @@ fn waiting_for_a_block_wakes_when_another_task_builds_one() {
         })
         .await;
         match event.expect("an event") {
-            ChainEvent::Finalized { hashes, .. } => assert_eq!(hashes, vec![hex0x(&built.hash)]),
+            ChainEvent::Finalized { hashes, .. } => assert_eq!(hashes, vec![built.hash]),
             other => panic!("unexpected {other:?}"),
         }
     });

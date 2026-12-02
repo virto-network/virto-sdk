@@ -1,3 +1,4 @@
+use crate::BlockHash;
 use crate::prelude::*;
 
 use scales::to_bytes_with_info;
@@ -283,8 +284,8 @@ pub fn is_zero_size_type(ty: TypeId, registry: &scales::Registry) -> bool {
 
 pub struct BlockInfo {
     pub number: u64,
-    pub hash: [u8; 32],
-    pub parent: [u8; 32],
+    pub hash: BlockHash,
+    pub parent: BlockHash,
 }
 
 impl From<BlockInfo> for Vec<u8> {

@@ -146,8 +146,7 @@ fn follow_chain_events() {
             let event = chain.next_event().await.expect("gets event");
             match event {
                 ChainEvent::NewBlock { hash, parent, .. } => {
-                    assert!(hash.starts_with("0x"), "hash is hex");
-                    assert!(parent.starts_with("0x"), "parent is hex");
+                    assert_ne!(hash, parent, "a block is not its own parent");
                     saw_new_block = true;
                 }
                 ChainEvent::Finalized { hashes, .. } => {
@@ -155,7 +154,7 @@ fn follow_chain_events() {
                     saw_finalized = true;
                 }
                 ChainEvent::BestBlock { hash } => {
-                    assert!(hash.starts_with("0x"), "best hash is hex");
+                    assert_ne!(hash, [0; 32], "best hash is set");
                 }
             }
             if saw_new_block && saw_finalized {
@@ -244,11 +243,8 @@ fn fetch_block_header() {
                 ChainEvent::NewBlock { ref hash, .. } => {
                     let header = chain.header(hash).await.expect("gets header");
                     assert!(header.number > 0, "header has block number");
-                    assert!(header.state_root.starts_with("0x"), "state_root is hex");
-                    assert!(
-                        header.extrinsics_root.starts_with("0x"),
-                        "extrinsics_root is hex"
-                    );
+                    assert_ne!(header.state_root, [0; 32], "state_root is set");
+                    assert_ne!(header.extrinsics_root, [0; 32], "extrinsics_root is set");
                     break;
                 }
                 _ => continue,

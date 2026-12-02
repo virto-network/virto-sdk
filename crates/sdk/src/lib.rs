@@ -129,16 +129,29 @@ fn handle_meta(meta: &Metadata, sub_path: &str) -> Response {
 pub fn format_chain_event(event: &sube::ChainEvent) -> String {
     match event {
         sube::ChainEvent::NewBlock { hash, number, .. } => {
+            let hash = hex_hash(hash);
             format!("event: new_block\ndata: #{number} {hash}\n\n")
         }
         sube::ChainEvent::Finalized { hashes, .. } => {
-            let data = hashes.join(",");
+            let data = hashes.iter().map(hex_hash).collect::<Vec<_>>().join(",");
             format!("event: finalized\ndata: {data}\n\n")
         }
         sube::ChainEvent::BestBlock { hash } => {
+            let hash = hex_hash(hash);
             format!("event: best_block\ndata: {hash}\n\n")
         }
     }
+}
+
+/// A block hash as `0x` and lower-case hex.
+fn hex_hash(hash: &sube::BlockHash) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(66);
+    text.push_str("0x");
+    for byte in hash {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 /// Format a watched-query result as an SSE frame.
@@ -216,4 +229,38 @@ fn format_item(pallet: &sube::metadata::PalletMeta, item: &str) -> Response {
         return Response::text(200, format!("constant type_id={}", c.ty));
     }
     Response::not_found()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chain_events_are_written_with_lower_case_hex_hashes() {
+        let a = "0xabababababababababababababababababababababababababababababababab";
+        let b = "0x0101010101010101010101010101010101010101010101010101010101010101";
+        let new_block = sube::ChainEvent::NewBlock {
+            hash: [0xab; 32],
+            parent: [0x01; 32],
+            number: 7,
+            is_new_runtime: false,
+        };
+        assert_eq!(
+            format_chain_event(&new_block),
+            format!("event: new_block\ndata: #7 {a}\n\n")
+        );
+        let finalized = sube::ChainEvent::Finalized {
+            hashes: vec![[0x01; 32], [0xab; 32]],
+            pruned: vec![[0xff; 32]],
+        };
+        assert_eq!(
+            format_chain_event(&finalized),
+            format!("event: finalized\ndata: {b},{a}\n\n")
+        );
+        let best = sube::ChainEvent::BestBlock { hash: [0x01; 32] };
+        assert_eq!(
+            format_chain_event(&best),
+            format!("event: best_block\ndata: {b}\n\n")
+        );
+    }
 }

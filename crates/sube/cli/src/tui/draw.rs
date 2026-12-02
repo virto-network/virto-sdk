@@ -537,7 +537,7 @@ fn draw_block_detail(f: &mut Frame, app: &App, detail: &BlockDetail) {
                     Span::styled(status, Style::default().fg(status_color)),
                 ]),
                 Line::from(Span::styled(
-                    b.hash.to_string(),
+                    format!("0x{}", hex::encode(b.hash)),
                     Style::default().fg(Color::DarkGray),
                 )),
                 Line::from(format!("{} events", b.event_count)),

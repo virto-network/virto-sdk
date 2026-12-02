@@ -73,6 +73,46 @@
   pallet error types so dispatch errors can be decoded.
 - The minimum supported Rust version is now 1.91, because `smoldot-light` 4.0
   does not build on older compilers.
+- Block hashes are `sube::BlockHash`, an alias of `[u8; 32]`, instead of
+  hex strings: `hash` and `parent` of `ChainEvent::NewBlock`, `hash` of
+  `ChainEvent::BestBlock`, `hashes` and `pruned` of `ChainEvent::Finalized`,
+  `parent_hash` of `BlockHeader`, and `best_block_hash` and
+  `finalized_block_hash` of `TransactionReceipt`. `BlockInfo`,
+  `ChainContext` and `EncodedExtrinsic` use the alias too. The `state_root`
+  and `extrinsics_root` hashes of `BlockHeader` are plain `[u8; 32]`, also
+  instead of hex strings.
+- `header`, `runtime_call_at` and `query_at_hash` of `Sube`, and `header`,
+  `runtime_call_at` and `get_storage_at_hash` of `ChainHead` and the
+  `ChainSession` trait, take the block hash as `&BlockHash`. Callers pass
+  `&hash` from an event; `ChainSession` implementors change their
+  signatures. To print a hash, format it, e.g.
+  `format!("0x{}", hex::encode(hash))`.
+- A block hash from a node, the genesis hash included, must be `0x` and 64
+  hex digits, in either case. A list of block hashes (`finalizedBlockHashes`,
+  `prunedBlockHashes`, the `archive_v1_hashByHeight` answer) must be a JSON
+  array of such strings, and an `initialized` event must name at least one
+  finalized block. Anything else is an `Error::Decode`, except that an empty
+  or `null` `archive_v1_hashByHeight` answer is `Error::BadBlockNumber`, as
+  before. Connecting with `ChainHead::new` fails with the error when the
+  `initialized` event cannot be read. Hashes from a node that writes
+  upper-case hex are printed and sent back in lower case.
+- A follow event that cannot be read, now also for a malformed hash, is an
+  `Error::Decode` from `ChainHead::next_chain_event` and from a storage
+  read or runtime call that waits for its answer. It is skipped while a
+  transaction is watched, archive storage is read, or queued events are
+  taken before an operation. After an unreadable `initialized`, `newBlock`
+  or `finalized` event, the next operation follows the chain again first:
+  a `chainHead` storage read or runtime call, also one at an explicit block
+  hash, `block_info(None)`, or reading the events of a submitted
+  transaction.
+  `header`, `next_chain_event` and archive reads do not. If following again
+  gives no finalized block, an operation that needs one fails with
+  `Error::Node("no finalized block is pinned")`.
+- `submit` returns an `Error::Decode` when a transaction event names a
+  malformed block hash, including a `bestChainBlockIncluded` event while it
+  waits for finalization, although the transaction was already sent.
+- A `finalized` event that names no finalized block keeps the current
+  finalized block pinned; only its pruned blocks are unpinned.
 
 ### Added
 

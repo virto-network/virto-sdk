@@ -89,7 +89,7 @@ impl Device {
     /// a credential id creates its credential when it attests.
     pub async fn open(
         profiles: &Profiles,
-        genesis_hash: [u8; 32],
+        genesis_hash: sube::BlockHash,
         stored: &DeviceProviderProfile,
     ) -> Result<Self> {
         let provider = match stored {
