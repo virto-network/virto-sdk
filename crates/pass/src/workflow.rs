@@ -224,19 +224,24 @@ pub fn prepare_remove_device(
 
 /// Prepare the replacement of the device `old` by the one `attestation`
 /// registers: one `Utility.batch_all` that adds the new device and then
-/// removes the old one, so that both happen or neither does.
+/// removes the old one, so that both happen or neither does. A device of
+/// the account signs it, not a session key.
 ///
-/// The new device goes first because pallet-pass checks its filter against
-/// the device that signs, which must still be registered. `filter` and
+/// The new device goes first. pallet-pass checks its filter against the
+/// device that signs, which must still be registered; and where the pallet
+/// keeps an account's last Admin device (its error `LastAdminDevice`), an
+/// Admin device can only leave once another is there. `filter` and
 /// `admin_confirmed` are those of [`prepare_add_device`].
 ///
-/// - pallet-pass does not keep an account from losing its last Admin device:
-///   replacing it with a scoped device leaves the account with no device
-///   that can add or remove devices.
+/// - Replacing an account's only Admin device with a scoped one fails on
+///   such a runtime, and the whole batch with it. An older pallet-pass lets
+///   the account lose its last Admin device, and with it the means to add
+///   or remove devices.
 /// - An account that has as many devices as the runtime allows cannot
 ///   replace one this way, since the new one is added before the old one
 ///   leaves.
-/// - The result is a batch, which the runtime does not take inside another.
+/// - The result is a batch: it cannot go into another
+///   [`prepare_batch_all`](sube::extrinsic::prepare_batch_all).
 pub fn prepare_replace_device(
     metadata: &Metadata,
     config: &PassRuntimeConfig,
@@ -260,8 +265,9 @@ pub fn device_key(metadata: &Metadata, account: Account, device: DeviceId) -> Re
     Ok(StorageKey::build_with_registry(&metadata.registry, pallet, "Devices", &keys)?.key())
 }
 
-/// Whether `device` is registered to the pass account `account`, in the
-/// state the chain answers reads from.
+/// Whether `device` is registered to the pass account `account` at the
+/// block the chain reads by default: on a live chain the last finalized one,
+/// so a transaction that is only in a best block does not show yet.
 pub async fn has_device<B: Backend>(
     chain: &mut Sube<B>,
     account: Account,
@@ -476,6 +482,82 @@ mod tests {
         ]
         .concat();
         assert_eq!(hex::encode(key), expected);
+    }
+
+    /// A chain with one storage entry, which notes the block of each read.
+    struct OneEntry {
+        key: Vec<u8>,
+        read_at: Vec<Option<u32>>,
+    }
+
+    impl Backend for OneEntry {
+        async fn get_storage_items(
+            &mut self,
+            keys: Vec<Vec<u8>>,
+            block: Option<u32>,
+        ) -> Result<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
+            self.read_at.push(block);
+            Ok(keys
+                .into_iter()
+                .map(|key| {
+                    let value = (key == self.key).then(|| vec![1]);
+                    (key, value)
+                })
+                .collect())
+        }
+
+        async fn get_keys_paged(
+            &mut self,
+            _: Vec<u8>,
+            _: u16,
+            _: Option<Vec<u8>>,
+        ) -> Result<Vec<Vec<u8>>> {
+            Err(Error::BadInput)
+        }
+
+        async fn submit(
+            &mut self,
+            _: &[u8],
+            _: sube::WaitFor,
+            _: &Metadata,
+        ) -> Result<sube::TransactionReceipt> {
+            Err(Error::BadInput)
+        }
+
+        async fn metadata(&mut self) -> Result<Metadata> {
+            Err(Error::BadInput)
+        }
+
+        async fn block_info(&mut self, _: Option<u32>) -> Result<sube::metadata::BlockInfo> {
+            Err(Error::BadInput)
+        }
+    }
+
+    #[test]
+    fn a_device_is_registered_while_its_entry_is_there() {
+        let metadata =
+            Metadata::from_bytes(include_bytes!("../../sube/tests/fixtures/kreivo.scale")).unwrap();
+        let (account, device) = (Account([2; 32]), DeviceId([1; 32]));
+        let backend = OneEntry {
+            key: device_key(&metadata, account, device).unwrap(),
+            read_at: Vec::new(),
+        };
+        let mut chain = Sube::from_parts(backend, sube::Rc::new(metadata));
+        futures_lite::future::block_on(async {
+            assert!(has_device(&mut chain, account, device).await.unwrap());
+            assert!(
+                !has_device(&mut chain, account, DeviceId([3; 32]))
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !has_device(&mut chain, Account([3; 32]), device)
+                    .await
+                    .unwrap()
+            );
+        });
+        // Each at the block the chain reads by default.
+        assert_eq!(chain.backend().read_at, [None, None, None]);
     }
 
     #[test]

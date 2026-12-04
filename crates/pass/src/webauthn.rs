@@ -76,16 +76,18 @@ pub struct AttestationResponse {
 
 #[cfg(feature = "webauthn-attestation")]
 impl AttestationResponse {
-    /// What `attestation_object` holds, with the client data that came with
-    /// it, as a `create()` returns both: to a server, for example, from
+    /// Reads `attestation_object` and keeps `client_data` beside it: the two
+    /// parts of what a `create()` returns, as a server gets them from
     /// `navigator.credentials.create` in a browser. The response has the
     /// authenticator data, the credential's ID and its ES256 (P-256) public
-    /// key as a DER `SubjectPublicKeyInfo`, which is how the runtime stores
-    /// it and verifies every later assertion against it.
+    /// key as a DER `SubjectPublicKeyInfo`, the form in which the runtime
+    /// stores the key and checks later assertions against it.
     ///
-    /// Nothing is verified here. The runtime verifies the registration;
-    /// whether the relying party, the flags and the client data are the
-    /// expected ones is the caller's to check.
+    /// Nothing is verified here, and what a runtime checks of a registration
+    /// is not all a relying party must. Whether the credential's ID is the
+    /// one the browser reported, and whether the relying party, the origin,
+    /// the flags and the challenge are the expected ones, is the caller's to
+    /// check.
     pub fn from_attestation_object(
         attestation_object: &[u8],
         client_data: Vec<u8>,
