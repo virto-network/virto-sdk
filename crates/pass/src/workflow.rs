@@ -235,8 +235,8 @@ pub fn prepare_remove_device(
 ///
 /// - Replacing an account's only Admin device with a scoped one fails on
 ///   such a runtime, and the whole batch with it. An older pallet-pass lets
-///   the account lose its last Admin device, and with it the means to add
-///   or remove devices.
+///   the account lose its last Admin device, and with it any way to add
+///   another.
 /// - An account that has as many devices as the runtime allows cannot
 ///   replace one this way, since the new one is added before the old one
 ///   leaves.
