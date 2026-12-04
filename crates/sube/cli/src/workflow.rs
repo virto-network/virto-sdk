@@ -539,7 +539,6 @@ async fn effect_on_chain(
     })
 }
 
-/// Whether `Pass::Devices(pass_account, device_id)` exists.
 /// Wallet profiles on this chain that can pay for enrollment, the active
 /// profile first.
 #[cfg(feature = "pass")]
@@ -609,22 +608,19 @@ async fn account_exists(chain: &mut sube::Sube, account: [u8; 32]) -> Result<boo
     Ok(total > 0)
 }
 
+/// Whether `Pass::Devices(pass_account, device_id)` exists.
 #[cfg(feature = "pass")]
 pub async fn device_registered(
     chain: &mut sube::Sube,
     pass_account: [u8; 32],
     device_id: [u8; 32],
 ) -> Result<bool> {
-    let path = format!(
-        "Pass/Devices/0x{}/0x{}",
-        hex::encode(pass_account),
-        hex::encode(device_id)
-    );
-    match chain.query(&path).await? {
-        sube::Response::Value(..) => Ok(true),
-        sube::Response::None | sube::Response::Void => Ok(false),
-        other => anyhow::bail!("unexpected Pass::Devices response: {other:?}"),
-    }
+    Ok(pass::workflow::has_device(
+        chain,
+        pass::Account(pass_account),
+        pass::DeviceId(device_id),
+    )
+    .await?)
 }
 
 #[cfg(feature = "pass")]

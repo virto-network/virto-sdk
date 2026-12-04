@@ -36,11 +36,13 @@ default = ["wallet"]
 # manifest. With another backend, the build turns on libwallet's `rand`.
 wallet = ["dep:libwallet", "libwallet/sr25519", "sube/libwallet"]
 std = ["sube/std"]
+# Reading a new passkey's attestation object, as a server does with what a
+# browser sends it. The CBOR reader needs std.
+webauthn-attestation = ["std", "dep:serde_cbor_2"]
 desktop-webauthn = [
-    "std",
+    "webauthn-attestation",
     "dep:base64",
     "dep:serde_json",
-    "dep:serde_cbor_2",
     "dep:webauthn-authenticator-rs",
 ]
 # A software WebAuthn authenticator, for tests only.

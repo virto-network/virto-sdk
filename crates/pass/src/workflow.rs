@@ -6,9 +6,10 @@ use alloc::{format, vec};
 
 use codec::Encode;
 
-use sube::{DynValue, Error, Metadata, PreparedCall, Result};
+use sube::metadata::StorageKey;
+use sube::{Backend, DynValue, Error, Metadata, PreparedCall, Result, Sube};
 
-use crate::config::{PassRuntimeConfig, body};
+use crate::config::{PALLET, PassRuntimeConfig, body};
 use crate::{
     Account, AuthorityId, Challenge, DeviceFilter, DeviceId, HashedUserId, enrollment_challenge,
 };
@@ -221,6 +222,55 @@ pub fn prepare_remove_device(
     )
 }
 
+/// Prepare the replacement of the device `old` by the one `attestation`
+/// registers: one `Utility.batch_all` that adds the new device and then
+/// removes the old one, so that both happen or neither does.
+///
+/// The new device goes first because pallet-pass checks its filter against
+/// the device that signs, which must still be registered. `filter` and
+/// `admin_confirmed` are those of [`prepare_add_device`].
+///
+/// - pallet-pass does not keep an account from losing its last Admin device:
+///   replacing it with a scoped device leaves the account with no device
+///   that can add or remove devices.
+/// - An account that has as many devices as the runtime allows cannot
+///   replace one this way, since the new one is added before the old one
+///   leaves.
+/// - The result is a batch, which the runtime does not take inside another.
+pub fn prepare_replace_device(
+    metadata: &Metadata,
+    config: &PassRuntimeConfig,
+    attestation: &DeviceAttestation,
+    filter: &DeviceFilter,
+    admin_confirmed: bool,
+    old: DeviceId,
+) -> Result<PreparedCall> {
+    let add = prepare_add_device(metadata, config, attestation, filter, admin_confirmed)?;
+    let remove = prepare_remove_device(metadata, config, old)?;
+    sube::extrinsic::prepare_batch_all(metadata, &[add, remove])
+}
+
+/// The storage key of `device` among the devices of the pass account
+/// `account`: an entry is there while the device is registered.
+pub fn device_key(metadata: &Metadata, account: Account, device: DeviceId) -> Result<Vec<u8>> {
+    let pallet = metadata
+        .pallet_by_name(PALLET)
+        .ok_or_else(|| Error::PalletNotFound(PALLET.into()))?;
+    let keys = [account.0, device.0].map(|key| format!("0x{}", hex::encode(key)));
+    Ok(StorageKey::build_with_registry(&metadata.registry, pallet, "Devices", &keys)?.key())
+}
+
+/// Whether `device` is registered to the pass account `account`, in the
+/// state the chain answers reads from.
+pub async fn has_device<B: Backend>(
+    chain: &mut Sube<B>,
+    account: Account,
+    device: DeviceId,
+) -> Result<bool> {
+    let key = device_key(chain.metadata(), account, device)?;
+    Ok(chain.backend().get_storage_item(key, None).await?.is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +398,84 @@ mod tests {
         // DeviceFilter::Pallets (1) { 10 }
         expected.extend([1, 4, 10]);
         assert_eq!(call.bytes, expected);
+    }
+
+    #[test]
+    fn a_device_is_replaced_by_adding_the_new_one_and_then_removing_the_old() {
+        let metadata =
+            Metadata::from_bytes(include_bytes!("../../sube/tests/fixtures/kreivo.scale")).unwrap();
+        let config = PassRuntimeConfig::discover(&metadata).unwrap();
+        let call = prepare_replace_device(
+            &metadata,
+            &config,
+            &substrate_key_attestation(),
+            &DeviceFilter::Admin,
+            true,
+            DeviceId([8; 32]),
+        )
+        .unwrap();
+        assert_eq!(
+            (call.pallet.as_str(), call.call.as_str()),
+            ("Utility", "batch_all")
+        );
+
+        // Utility (43) / batch_all (2), of two calls
+        let mut expected = vec![43, 2, 2 << 2];
+        // Pass (6) / add_device_with_filter (5)
+        expected.extend([6, 5]);
+        // Attestation::SubstrateKey (1) { public, message, signature }
+        expected.push(1);
+        expected.extend([1; 32]);
+        expected.extend(4u32.to_le_bytes());
+        expected.extend([9; 32]);
+        expected.extend([3; 32]);
+        // MultiSignature::Sr25519 (1)
+        expected.push(1);
+        expected.extend([7; 64]);
+        // DeviceFilter::Admin (0)
+        expected.push(0);
+        // Pass (6) / remove_device (2)
+        expected.extend([6, 2]);
+        expected.extend([8; 32]);
+        assert_eq!(call.bytes, expected);
+    }
+
+    #[test]
+    fn a_device_is_not_replaced_by_an_unconfirmed_admin_device() {
+        let metadata =
+            Metadata::from_bytes(include_bytes!("../../sube/tests/fixtures/kreivo.scale")).unwrap();
+        let config = PassRuntimeConfig::discover(&metadata).unwrap();
+        let error = prepare_replace_device(
+            &metadata,
+            &config,
+            &substrate_key_attestation(),
+            &DeviceFilter::Admin,
+            false,
+            DeviceId([8; 32]),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("requires separate confirmation"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_key_of_a_device_is_its_entry_among_the_accounts_devices() {
+        let metadata =
+            Metadata::from_bytes(include_bytes!("../../sube/tests/fixtures/kreivo.scale")).unwrap();
+        let key = device_key(&metadata, Account([2; 32]), DeviceId([1; 32])).unwrap();
+        // twox128("Pass") ++ twox128("Devices"), then each key after its
+        // blake2_128 hash.
+        let expected = [
+            "692c3e4625f2a9c2cfe7db863a439db4a763f06b9a1b7313c2acb6362df916e4",
+            "fdf644cee9f9ba3d82d46809b692ab07",
+            &"02".repeat(32),
+            "c035f853fcd0f0589e30c9e2dc1a0f57",
+            &"01".repeat(32),
+        ]
+        .concat();
+        assert_eq!(hex::encode(key), expected);
     }
 
     #[test]
