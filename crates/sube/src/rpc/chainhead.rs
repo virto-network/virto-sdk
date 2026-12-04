@@ -1704,10 +1704,11 @@ fn opaque_option(output: &[u8]) -> crate::Result<Option<Vec<u8>>> {
 
 impl<R: Rpc + RpcSubscription> ChainHead<R> {
     /// Fetch metadata V15, with the runtime APIs and the extrinsic's address
-    /// and signature types. A runtime that does not have
-    /// `Metadata_metadata_at_version`, or has no V15, gives what
-    /// `Metadata_metadata` gives. Any other failure is returned: a node
-    /// that cannot answer now does not get V14 instead.
+    /// and signature types. When the runtime refuses
+    /// `Metadata_metadata_at_version` (`operationError`, as for a function
+    /// it does not have) or has no V15, this is what `Metadata_metadata`
+    /// gives. Any other failure is returned: a node that cannot answer now
+    /// does not get V14 instead.
     async fn fetch_full_metadata(&mut self) -> crate::Result<Vec<u8>> {
         let hash = self.prepare_at_finalized().await?;
         // The version is a u32, 15 in little endian.
@@ -3091,6 +3092,29 @@ mod metadata_fetch_tests {
             assert!(metadata.is_err());
             assert_eq!(asked, ["Metadata_metadata_at_version"]);
         }
+    }
+
+    #[test]
+    fn another_call_the_runtime_refuses_is_a_node_error() {
+        smol::block_on(async {
+            let mut node = Node {
+                answers: vec![("Core_version", Answer::Refused)],
+                ..Node::default()
+            };
+            node.events.push_back((
+                "follow".into(),
+                format!(
+                    r#"{{"event":"initialized","finalizedBlockHashes":["0x{}"]}}"#,
+                    "0f".repeat(32)
+                ),
+            ));
+            let mut session = ChainHead::new(node).await.expect("follows");
+            let call = session.runtime_call("Core_version", "0x").await;
+            assert!(
+                matches!(&call, Err(crate::Error::Node(message)) if message == "Exported method not found"),
+                "{call:?}"
+            );
+        });
     }
 
     #[test]
