@@ -143,12 +143,38 @@ pub struct ExtrinsicMeta {
     pub extensions: Vec<SignedExtensionMeta>,
 }
 
+/// A runtime API: a trait the runtime implements, such as `ContractsApi`.
+#[derive(Clone, Debug)]
+pub struct RuntimeApiMeta {
+    pub name: String,
+    pub methods: Vec<RuntimeApiMethodMeta>,
+}
+
+/// A method of a runtime API. It is called as `<api>_<method>`, with its
+/// inputs encoded one after another, and answers a value of type `output`.
+#[derive(Clone, Debug)]
+pub struct RuntimeApiMethodMeta {
+    pub name: String,
+    pub inputs: Vec<RuntimeApiInputMeta>,
+    pub output: TypeId,
+}
+
+/// An input of a runtime API method.
+#[derive(Clone, Debug)]
+pub struct RuntimeApiInputMeta {
+    pub name: String,
+    pub ty: TypeId,
+}
+
 /// Compressed runtime metadata.
 #[derive(Clone, Debug)]
 pub struct Metadata {
     pub pallets: Vec<PalletMeta>,
     pub extrinsic: ExtrinsicMeta,
     pub registry: scales::Registry,
+    /// The runtime APIs, from metadata V15. Empty for V14 and for metadata
+    /// decoded for some pallets only.
+    pub apis: Vec<RuntimeApiMeta>,
 }
 
 impl Metadata {
@@ -164,6 +190,7 @@ impl Metadata {
                 extensions: Vec::new(),
             },
             registry: scales::Registry::new(Vec::new()),
+            apis: Vec::new(),
         }
     }
 }
@@ -214,6 +241,28 @@ fn convert_raw_pallet(raw: lean::RawPallet) -> PalletMeta {
     }
 }
 
+fn convert_raw_api(raw: lean::RawRuntimeApi) -> RuntimeApiMeta {
+    RuntimeApiMeta {
+        name: raw.name,
+        methods: raw
+            .methods
+            .into_iter()
+            .map(|method| RuntimeApiMethodMeta {
+                name: method.name,
+                inputs: method
+                    .inputs
+                    .into_iter()
+                    .map(|input| RuntimeApiInputMeta {
+                        name: input.name,
+                        ty: input.ty,
+                    })
+                    .collect(),
+                output: method.output,
+            })
+            .collect(),
+    }
+}
+
 fn convert_raw_extrinsic(raw: lean::RawExtrinsic) -> ExtrinsicMeta {
     ExtrinsicMeta {
         version: raw.version,
@@ -240,6 +289,7 @@ pub fn from_bytes(bytes: &[u8]) -> crate::Result<Metadata> {
         pallets: raw.pallets.into_iter().map(convert_raw_pallet).collect(),
         extrinsic: convert_raw_extrinsic(raw.extrinsic),
         registry: scales::Registry::new(raw.types),
+        apis: raw.apis.into_iter().map(convert_raw_api).collect(),
     })
 }
 
@@ -254,6 +304,7 @@ pub fn from_bytes_filtered(bytes: &[u8], pallet_filter: &[&str]) -> crate::Resul
         pallets: raw.pallets.into_iter().map(convert_raw_pallet).collect(),
         extrinsic: convert_raw_extrinsic(raw.extrinsic),
         registry: scales::Registry::new(raw.types),
+        apis: Vec::new(),
     })
 }
 
@@ -270,6 +321,7 @@ pub fn from_raw(
         pallets: pallets.into_iter().map(convert_raw_pallet).collect(),
         extrinsic: convert_raw_extrinsic(extrinsic),
         registry,
+        apis: Vec::new(),
     }
 }
 
@@ -307,6 +359,12 @@ impl Metadata {
         self.pallets
             .iter()
             .find(|p| p.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The runtime API named `name`, such as `ContractsApi`. Only metadata
+    /// V15 lists them.
+    pub fn api_by_name(&self, name: &str) -> Option<&RuntimeApiMeta> {
+        self.apis.iter().find(|api| api.name == name)
     }
 }
 

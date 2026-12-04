@@ -1135,6 +1135,29 @@ mod tests {
         assert!(encode_signature(None, registry, "Eth", &[9; 64]).is_err());
     }
 
+    /// Kreivo's metadata V15 declares `MultiAddress` and `MultiSignature`:
+    /// a transaction signed with its types has the bytes the V14 fallback
+    /// gives.
+    #[test]
+    fn kreivo_v15_address_and_signature_types_give_the_fallback_bytes() {
+        let meta = Metadata::from_bytes(include_bytes!("../tests/fixtures/kreivo.scale")).unwrap();
+        let registry = &meta.registry;
+        let (address_ty, signature_ty) = (meta.extrinsic.address_ty, meta.extrinsic.signature_ty);
+        assert!(address_ty.is_some() && signature_ty.is_some());
+        assert_eq!(
+            encode_address(address_ty, registry, &[7; 32]).unwrap(),
+            encode_address(None, registry, &[7; 32]).unwrap()
+        );
+        for (variant, length) in [("Ed25519", 64), ("Sr25519", 64), ("Ecdsa", 65)] {
+            let signature = vec![9; length];
+            assert_eq!(
+                encode_signature(signature_ty, registry, variant, &signature).unwrap(),
+                encode_signature(None, registry, variant, &signature).unwrap(),
+                "{variant}"
+            );
+        }
+    }
+
     #[test]
     fn detailed_extension_summary_uses_exact_encoded_bytes() {
         let meta = Metadata::from_bytes(include_bytes!("../tests/fixtures/kreivo.scale")).unwrap();

@@ -84,6 +84,9 @@ pub struct ChainHead<R> {
 enum OperationResult {
     StorageItems(Vec<StorageItem>),
     CallDone(String),
+    /// The node's `operationError`: the operation ran and failed, as a
+    /// runtime call of a function the runtime does not have.
+    Refused(String),
     Error(String),
 }
 
@@ -809,7 +812,7 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
                     error,
                 } => {
                     if operation_id == target {
-                        return Ok(OperationResult::Error(error.into()));
+                        return Ok(OperationResult::Refused(error.into()));
                     }
                 }
                 FollowEvent::OperationInaccessible { operation_id } => {
@@ -944,7 +947,9 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
             OperationStarted::Started { operation_id } => {
                 match self.wait_for_operation(operation_id).await? {
                     OperationResult::StorageItems(items) => Ok(items),
-                    OperationResult::Error(e) => Err(crate::Error::Node(e)),
+                    OperationResult::Error(e) | OperationResult::Refused(e) => {
+                        Err(crate::Error::Node(e))
+                    }
                     _ => Err(crate::Error::Node("unexpected result".into())),
                 }
             }
@@ -980,7 +985,9 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
             OperationStarted::Started { operation_id } => {
                 match self.wait_for_operation(operation_id).await? {
                     OperationResult::StorageItems(items) => Ok(items),
-                    OperationResult::Error(e) => Err(crate::Error::Node(e)),
+                    OperationResult::Error(e) | OperationResult::Refused(e) => {
+                        Err(crate::Error::Node(e))
+                    }
                     _ => Err(crate::Error::Node("unexpected result".into())),
                 }
             }
@@ -1015,6 +1022,21 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
         function: &str,
         call_data: &str,
     ) -> crate::Result<Vec<u8>> {
+        self.runtime_call_outcome(hash, function, call_data)
+            .await?
+            .map_err(crate::Error::Node)
+    }
+
+    /// A runtime call's output, or `Ok(Err(..))` with the node's message
+    /// when the call ran and failed (`operationError`), as a call of a
+    /// function the runtime does not have does. Any other failure, of the
+    /// transport or the node, is an `Err`.
+    async fn runtime_call_outcome(
+        &mut self,
+        hash: &BlockHash,
+        function: &str,
+        call_data: &str,
+    ) -> crate::Result<core::result::Result<Vec<u8>, String>> {
         let result = self
             .rpc
             .rpc(
@@ -1038,8 +1060,10 @@ impl<R: Rpc + RpcSubscription> ChainHead<R> {
                 match self.wait_for_operation(operation_id).await? {
                     OperationResult::CallDone(hex_output) => {
                         hex::decode(hex_output.trim_start_matches("0x"))
+                            .map(Ok)
                             .map_err(|_| crate::Error::Decode("runtime call hex decode".into()))
                     }
+                    OperationResult::Refused(e) => Ok(Err(e)),
                     OperationResult::Error(e) => Err(crate::Error::Node(e)),
                     _ => Err(crate::Error::Node("unexpected result".into())),
                 }
@@ -1565,7 +1589,7 @@ impl<R: Rpc + RpcSubscription> crate::Backend for ChainHead<R> {
     }
 
     async fn metadata(&mut self) -> crate::Result<Metadata> {
-        let raw = self.fetch_raw_metadata().await?;
+        let raw = self.fetch_full_metadata().await?;
         meta::from_bytes(&raw)
     }
 
@@ -1655,9 +1679,53 @@ fn resolve_module_error(metadata: &Metadata, pallet_index: u8, error_index: u8) 
     Some(format!("{}::{}", pallet.name, error.name()))
 }
 
+/// The metadata in the answer of `Metadata_metadata_at_version`, an
+/// `Option<OpaqueMetadata>`: `0x00`, or `0x01` and a byte vector with a
+/// compact length.
+fn opaque_option(output: &[u8]) -> crate::Result<Option<Vec<u8>>> {
+    let bad = || crate::Error::Decode("metadata at version: not an Option<OpaqueMetadata>".into());
+    let (&tag, mut rest) = output.split_first().ok_or_else(bad)?;
+    match tag {
+        0 if rest.is_empty() => Ok(None),
+        1 => {
+            let len = <codec::Compact<u32>>::decode(&mut rest)
+                .map_err(|_| bad())?
+                .0;
+            if usize::try_from(len).ok() != Some(rest.len()) {
+                return Err(bad());
+            }
+            Ok(Some(rest.to_vec()))
+        }
+        _ => Err(bad()),
+    }
+}
+
 // --- Two-request metadata fetch helpers ---
 
 impl<R: Rpc + RpcSubscription> ChainHead<R> {
+    /// Fetch metadata V15, with the runtime APIs and the extrinsic's address
+    /// and signature types. A runtime that does not have
+    /// `Metadata_metadata_at_version`, or has no V15, gives what
+    /// `Metadata_metadata` gives. Any other failure is returned: a node
+    /// that cannot answer now does not get V14 instead.
+    async fn fetch_full_metadata(&mut self) -> crate::Result<Vec<u8>> {
+        let hash = self.prepare_at_finalized().await?;
+        // The version is a u32, 15 in little endian.
+        let answer = self
+            .runtime_call_outcome(&hash, "Metadata_metadata_at_version", "0x0f000000")
+            .await?;
+        match answer {
+            Ok(output) => match opaque_option(&output)? {
+                Some(metadata) => return Ok(metadata),
+                None => log::warn!("the runtime has no metadata V15; loading its default metadata"),
+            },
+            Err(refusal) => {
+                log::warn!("metadata V15 was refused ({refusal}); loading the default metadata");
+            }
+        }
+        self.fetch_raw_metadata().await
+    }
+
     /// Fetch raw metadata bytes, stripping the compact length prefix.
     async fn fetch_raw_metadata(&mut self) -> crate::Result<Vec<u8>> {
         let raw = self.runtime_call("Metadata_metadata", "0x").await?;
@@ -2867,5 +2935,203 @@ mod follow_tests {
                 "{bad}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod metadata_fetch_tests {
+    use super::*;
+    use crate::Backend;
+
+    /// How the node answers a runtime call of one function.
+    #[derive(Clone, Copy)]
+    enum Answer {
+        /// `operationCallDone` with this output.
+        Done(&'static [u8]),
+        /// `operationError`: the runtime has no such function.
+        Refused,
+        /// `operationInaccessible`.
+        Inaccessible,
+        /// The node takes no more operations.
+        LimitReached,
+        /// The request itself fails.
+        Transport,
+    }
+
+    /// A node that answers runtime calls by function, and notes which
+    /// functions it was asked.
+    #[derive(Default)]
+    struct Node {
+        events: VecDeque<(String, String)>,
+        answers: Vec<(&'static str, Answer)>,
+        asked: Vec<String>,
+    }
+
+    impl Rpc for Node {
+        async fn rpc(&mut self, method: &str, params: &str) -> crate::rpc::RpcResult<String> {
+            match method {
+                "chainSpec_v1_genesisHash" => Ok(format!("\"0x{}\"", "00".repeat(32))),
+                "chainHead_v1_call" => {
+                    let (function, answer) = self
+                        .answers
+                        .iter()
+                        .find(|(function, _)| params.contains(&format!("\"{function}\"")))
+                        .copied()
+                        .expect("a function the test answers");
+                    self.asked.push(function.into());
+                    let event = match answer {
+                        Answer::Done(output) => format!(
+                            r#"{{"event":"operationCallDone","operationId":"op","output":"0x{}"}}"#,
+                            hex::encode(output)
+                        ),
+                        Answer::Refused => r#"{"event":"operationError","operationId":"op","error":"Exported method not found"}"#.into(),
+                        Answer::Inaccessible => {
+                            r#"{"event":"operationInaccessible","operationId":"op"}"#.into()
+                        }
+                        Answer::LimitReached => return Ok(r#"{"result":"limitReached"}"#.into()),
+                        Answer::Transport => {
+                            return Err(crate::rpc::JsonRpcError::new(-32000, "connection lost"));
+                        }
+                    };
+                    self.events.push_back(("follow".into(), event));
+                    Ok(r#"{"result":"started","operationId":"op"}"#.into())
+                }
+                _ => Ok("null".into()),
+            }
+        }
+    }
+
+    impl RpcSubscription for Node {
+        async fn subscribe(&mut self, _: &str, _: &str) -> crate::rpc::RpcResult<String> {
+            Ok("follow".into())
+        }
+        async fn next_event(&mut self) -> Option<(String, String)> {
+            self.events.pop_front()
+        }
+        fn try_next_event(&mut self) -> Option<(String, String)> {
+            self.events.pop_front()
+        }
+        async fn unsubscribe(&mut self, _: &str, _: &str) -> crate::rpc::RpcResult<()> {
+            Ok(())
+        }
+    }
+
+    const V15: &[u8] = include_bytes!("../../tests/fixtures/kreivo.scale");
+    /// Metadata V14 with nothing in it.
+    const V14: &[u8] = b"meta\x0e\x00\x00\x00\x04\x00\x00";
+
+    /// `bytes` with a compact length, as `Metadata_metadata` answers.
+    fn prefixed(bytes: &[u8]) -> Vec<u8> {
+        let mut out = codec::Encode::encode(&codec::Compact(u32::try_from(bytes.len()).unwrap()));
+        out.extend(bytes);
+        out
+    }
+
+    fn leak(bytes: Vec<u8>) -> &'static [u8] {
+        Vec::leak(bytes)
+    }
+
+    /// What `metadata()` gives a node that answers `at_version` so, and
+    /// gives V14 to `Metadata_metadata`; and the functions it was asked.
+    fn load(at_version: Answer) -> (crate::Result<Metadata>, Vec<String>) {
+        smol::block_on(async {
+            let mut node = Node {
+                answers: vec![
+                    ("Metadata_metadata_at_version", at_version),
+                    ("Metadata_metadata", Answer::Done(leak(prefixed(V14)))),
+                ],
+                ..Node::default()
+            };
+            node.events.push_back((
+                "follow".into(),
+                format!(
+                    r#"{{"event":"initialized","finalizedBlockHashes":["0x{}"]}}"#,
+                    "0f".repeat(32)
+                ),
+            ));
+            let mut session = ChainHead::new(node).await.expect("follows");
+            let metadata = session.metadata().await;
+            (metadata, session.rpc.asked.clone())
+        })
+    }
+
+    #[test]
+    fn full_metadata_is_v15_when_the_runtime_has_it() {
+        let mut some = vec![1];
+        some.extend(prefixed(V15));
+        let (metadata, asked) = load(Answer::Done(leak(some)));
+        let metadata = metadata.expect("V15");
+        assert!(metadata.api_by_name("ContractsApi").is_some());
+        assert!(metadata.extrinsic.address_ty.is_some());
+        assert!(metadata.extrinsic.signature_ty.is_some());
+        assert_eq!(asked, ["Metadata_metadata_at_version"]);
+    }
+
+    #[test]
+    fn a_runtime_without_v15_gives_its_default_metadata() {
+        for answer in [Answer::Done(&[0]), Answer::Refused] {
+            let (metadata, asked) = load(answer);
+            let metadata = metadata.expect("V14");
+            assert!(metadata.apis.is_empty());
+            assert!(metadata.extrinsic.address_ty.is_none());
+            assert_eq!(asked, ["Metadata_metadata_at_version", "Metadata_metadata"]);
+        }
+    }
+
+    #[test]
+    fn a_node_that_cannot_answer_does_not_give_v14_instead() {
+        for answer in [
+            Answer::Inaccessible,
+            Answer::LimitReached,
+            Answer::Transport,
+            Answer::Done(&[1, 4, 0xff]),
+            Answer::Done(&[2]),
+        ] {
+            let (metadata, asked) = load(answer);
+            assert!(metadata.is_err());
+            assert_eq!(asked, ["Metadata_metadata_at_version"]);
+        }
+    }
+
+    #[test]
+    fn the_answer_of_metadata_at_version_is_an_option_of_bytes() {
+        assert_eq!(opaque_option(&[0]).unwrap(), None);
+        assert_eq!(opaque_option(&[1, 2 << 2, 7, 8]).unwrap(), Some(vec![7, 8]));
+        for bad in [
+            &[][..],
+            &[0, 0],
+            &[1, 3 << 2, 7, 8],
+            &[1, 1 << 2, 7, 8],
+            &[2],
+        ] {
+            assert!(opaque_option(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn metadata_for_some_pallets_stays_v14() {
+        smol::block_on(async {
+            let mut node = Node {
+                answers: vec![("Metadata_metadata", Answer::Done(leak(prefixed(V14))))],
+                ..Node::default()
+            };
+            node.events.push_back((
+                "follow".into(),
+                format!(
+                    r#"{{"event":"initialized","finalizedBlockHashes":["0x{}"]}}"#,
+                    "0f".repeat(32)
+                ),
+            ));
+            let mut session = ChainHead::new(node).await.expect("follows");
+            session.scan_pallets().await.expect("scans");
+            session
+                .metadata_filtered(&["System"])
+                .await
+                .expect("decodes");
+            assert_eq!(
+                session.rpc.asked,
+                ["Metadata_metadata", "Metadata_metadata"]
+            );
+        });
     }
 }

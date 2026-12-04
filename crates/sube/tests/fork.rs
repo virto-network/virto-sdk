@@ -151,6 +151,10 @@ fn connects_by_snapshot_path() {
         let mut sube = Sube::connect(&format!("fork:{}", snapshot_path()))
             .await
             .expect("boots a fork");
+        assert!(
+            sube.metadata().api_by_name("Core").is_some(),
+            "metadata V15"
+        );
         let fork = sube.fork().expect("a fork backend").clone();
         let built = fork.borrow_mut().new_block().unwrap();
         match sube.next_finalized().await.expect("an event") {

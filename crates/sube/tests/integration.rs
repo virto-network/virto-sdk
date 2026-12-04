@@ -24,6 +24,7 @@ fn connect_and_get_metadata() {
         assert!(!meta.pallets.is_empty(), "has pallets");
         let system = meta.pallet_by_name("System");
         assert!(system.is_some(), "System pallet exists");
+        assert!(meta.api_by_name("Core").is_some(), "metadata V15");
     });
 }
 

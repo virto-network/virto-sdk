@@ -9,6 +9,16 @@
 
 ### Breaking changes
 
+- A connection that loads full metadata asks the runtime for metadata V15
+  (`Metadata_metadata_at_version(15)`), and takes `Metadata_metadata` only
+  when the runtime has no V15 or no such function. Any other failure of that
+  call is returned, not answered with V14. For Kreivo this is about 24 KB
+  more. `Metadata` has a new field, `apis`: the runtime APIs, which V15
+  lists, with `Metadata::api_by_name`; it is empty for V14 and for metadata
+  decoded for some pallets only, which stays V14. Signing takes the address
+  and signature types V15 declares: for a runtime with `MultiAddress` and
+  `MultiSignature`, as Kreivo, the bytes are the same; a runtime with other
+  types now gets them right.
 - Submitting is an explicit stage. Transactions go through `prepare_call`,
   `build_transaction`, `inspect_transaction` and `submit_transaction`, and
   only the last one sends anything; in 1.0.0, awaiting a `Sube::call`
