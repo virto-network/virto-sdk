@@ -11,7 +11,7 @@ use sube::{DynValue, Error, Metadata, Result, Value};
 use crate::{Account, AuthorityId, HashedUserId, PASS_AUTHENTICATE};
 use blake2::{Blake2b256, Digest};
 
-const PALLET: &str = "Pass";
+pub(crate) const PALLET: &str = "Pass";
 /// Plain `add_session_key` grants an Admin (unrestricted) session; scoped
 /// sessions must use the filtered variant.
 const ADD_SESSION_KEY: &str = "add_session_key_with_filter";

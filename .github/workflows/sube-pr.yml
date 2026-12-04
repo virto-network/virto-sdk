@@ -53,6 +53,7 @@ jobs:
           cargo check -p sube-cli
           cargo check -p sube-cli --no-default-features
           cargo check -p pass --no-default-features
+          cargo check -p pass --no-default-features --features webauthn-attestation
           cargo check -p pass --all-features
 
       - name: Tests and documentation
@@ -60,6 +61,7 @@ jobs:
           cargo test -p sube --features wss
           cargo test -p sube --features wss --doc
           cargo test -p pass --all-features
+          cargo test -p pass --lib --no-default-features --features webauthn-attestation
           cargo test -p sube-cli
           cargo test -p sube-cli --all-features
           cargo test -p sube-cli --no-default-features
@@ -76,6 +78,7 @@ jobs:
           cargo clippy -p sube-cli --all-targets --no-deps -- -D warnings
           cargo clippy -p sube-cli --all-targets --all-features --no-deps -- -D warnings
           cargo clippy -p pass --all-targets --all-features --no-deps -- -D warnings
+          cargo clippy -p pass --lib --no-default-features --features webauthn-attestation --no-deps -- -D warnings
           cargo clippy -p sube --all-targets --features fork,wss,libwallet --no-deps -- -D warnings
           cargo clippy -p sube --all-targets --no-default-features --features fork,libwallet --no-deps -- -D warnings
           cargo clippy -p sube-fork --all-targets --no-deps -- -D warnings
