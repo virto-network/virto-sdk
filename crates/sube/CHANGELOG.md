@@ -13,9 +13,9 @@
   (`Metadata_metadata_at_version(15)`), and takes `Metadata_metadata` only
   when the runtime refuses that call (the node's `operationError`, as for a
   function it does not have) or has no V15. Any other failure of that call is
-  returned, not answered with V14. For Kreivo at spec 136, measured on a
-  fork, this is about 24 KB more. `Metadata` has a new field, `apis`: the runtime APIs, which V15
-  lists, with `Metadata::api_by_name`; it is empty for V14 and for metadata
+  returned, not answered with V14. `Metadata` has a new field, `apis`: the
+  runtime APIs, which V15 lists, with `Metadata::api_by_name`; it is empty
+  for V14 and for metadata
   decoded for some pallets only, which stays V14. Signing takes the address
   and signature types V15 declares: for a runtime with `MultiAddress` and
   `MultiSignature`, as Kreivo, the bytes are the same; a runtime with other
